@@ -108,7 +108,7 @@ async def editor(mock_daemon: MockDaemon) -> AsyncIterator[tuple[EditorOperation
     t = HttpTransport(config=mock_daemon.config, backoff_sequence=(0.0,))
     mock_daemon.get("/api/v1/info", payload=_INFO)
     await t.connect()
-    yield EditorOperations(transport=t), t, mock_daemon
+    yield EditorOperations(transport=t, config=mock_daemon.config), t, mock_daemon
     await t.close()
 
 
@@ -330,7 +330,9 @@ async def test_fetch_module_through_box_ingress(mock_daemon: MockDaemon) -> None
     mock_daemon.get("/addons/loom/app/component/editor-3f9a.js", body=b"m", content_type="text/javascript")
     await t.connect()
     try:
-        body = await EditorOperations(transport=t).fetch_module(module_url="/app/component/editor-3f9a.js")
+        body = await EditorOperations(transport=t, config=t._config).fetch_module(
+            module_url="/app/component/editor-3f9a.js"
+        )
     finally:
         await t.close()
     assert body == b"m"

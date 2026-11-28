@@ -761,3 +761,100 @@ class TestLoggingAndMemoryHardening:
             await events.__anext__()
         assert transport._queued_bytes == 0
         await events.aclose()
+
+
+class TestRelayingMode:
+    """``on_frame``: frames reach the handler as decoded; heartbeat and resume stay in the transport."""
+
+    async def test_broadcasts_and_replay_lost_reach_the_handler_unvalidated(self, fake_daemon) -> None:
+        # A frame the envelope model would reject (no ``ts``) and a field it
+        # does not know must both arrive untouched: the consumer parses them.
+        odd = {"topic": "device.0001.lifecycle", "type": "device.future_kind", "seq": 5, "extra": [1, 2]}
+
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            await asyncio.sleep(0.15)
+            await ws.send_str(json.dumps({"op": "ping", "echo": "e1"}))
+            await ws.send_str(_envelope(seq=4, value=0.5))
+            await ws.send_str(json.dumps(odd))
+            await ws.send_str(json.dumps({"op": "replay_done", "seq": 5}))
+            await ws.send_str(json.dumps({"op": "replay_lost", "oldest_seq": 3}))
+            await asyncio.sleep(0.3)
+
+        cfg, rx = await fake_daemon(script)
+        frames: list[dict] = []
+        transport = WsTransport(config=cfg, initial_subscriptions=["*"], on_frame=frames.append)
+        async with transport:
+            await asyncio.sleep(0.6)
+
+        assert [f.get("type") or f.get("op") for f in frames] == [
+            "datapoint.value_changed",
+            "device.future_kind",
+            "replay_lost",
+        ]
+        assert frames[0] == json.loads(_envelope(seq=4, value=0.5))
+        assert frames[1] == odd
+        assert frames[2] == {"op": "replay_lost", "oldest_seq": 3}
+        # The heartbeat is still answered here, not by the handler.
+        assert {"op": "pong", "echo": "e1"} in rx
+        # Nothing was queued for events() — the relay owns the frames.
+        assert transport._envelope_queue.qsize() == 0
+
+    async def test_reconnect_resumes_from_the_relayed_cursor(self, fake_daemon) -> None:
+        conns = {"n": 0}
+
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            conns["n"] += 1
+            if conns["n"] == 1:
+                await asyncio.sleep(0.15)
+                await ws.send_str(_envelope(seq=42))
+                await asyncio.sleep(0.1)
+            else:
+                await asyncio.sleep(0.4)
+
+        cfg, rx = await fake_daemon(script)
+        frames: list[dict] = []
+        async with WsTransport(config=cfg, initial_subscriptions=["*"], on_frame=frames.append):
+            await asyncio.sleep(1.3)
+
+        subs = [f for f in rx if f.get("op") == "subscribe"]
+        assert len(subs) >= 2, f"expected a reconnect subscribe, got {subs}"
+        assert subs[1].get("since") == 42
+        # A reconnect with a cursor leaves the gap to the daemon's replay.
+        assert all(f.get("op") != "replay_lost" for f in frames)
+
+    async def test_reconnect_without_a_cursor_signals_replay_lost(self, fake_daemon) -> None:
+        conns = {"n": 0}
+
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            conns["n"] += 1
+            await asyncio.sleep(0.15 if conns["n"] == 1 else 0.4)
+
+        cfg, _rx = await fake_daemon(script)
+        frames: list[dict] = []
+        async with WsTransport(config=cfg, initial_subscriptions=["*"], on_frame=frames.append):
+            await asyncio.sleep(0.1)
+            assert frames == []  # the first connect has nothing to have missed
+            await asyncio.sleep(1.1)
+
+        assert conns["n"] >= 2
+        assert frames == [{"op": "replay_lost"}]
+
+    async def test_a_failing_handler_does_not_end_the_stream(self, fake_daemon) -> None:
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            await asyncio.sleep(0.15)
+            await ws.send_str(_envelope(seq=1))
+            await ws.send_str(_envelope(seq=2))
+            await asyncio.sleep(0.2)
+
+        cfg, _rx = await fake_daemon(script)
+        seen: list[int] = []
+
+        def handler(frame: dict) -> None:
+            seen.append(frame["seq"])
+            if frame["seq"] == 1:
+                raise RuntimeError("consumer bug")
+
+        async with WsTransport(config=cfg, initial_subscriptions=["*"], on_frame=handler):
+            await asyncio.sleep(0.5)
+
+        assert seen == [1, 2]

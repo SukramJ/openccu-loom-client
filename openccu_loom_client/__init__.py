@@ -53,7 +53,7 @@ from openccu_loom_client.exceptions import (
     LoomValidationError,
 )
 from openccu_loom_client.on_behalf_of import ON_BEHALF_OF_HEADER, on_behalf_of_label
-from openccu_loom_client.operations.editor import EditorRelayResponse, route_allowed
+from openccu_loom_client.operations.editor import EditorFrameStream, EditorRelayResponse, route_allowed
 from openccu_loom_client.pairing import PairingFingerprintMismatchError, PairingSession, start_pairing
 from openccu_loom_client.probe import DaemonProbe, ProbeOutcome, probe_daemon
 from openccu_loom_client.store import LoomStore
@@ -70,6 +70,7 @@ __all__ = [
     "Capability",
     "DaemonProbe",
     "DiscoveredDaemon",
+    "EditorFrameStream",
     "EditorRelayResponse",
     "LoomAuthError",
     "LoomBadRequestError",

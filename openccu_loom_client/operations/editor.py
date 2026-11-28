@@ -18,13 +18,15 @@ own concepts (who is asking, which CCU the device belongs to) onto it:
 - :meth:`EditorOperations.fetch_module` reads the module from the daemon's
   origin;
 - :meth:`EditorOperations.resolve_central` names the daemon central of a CCU
-  serial.
+  serial;
+- :meth:`EditorOperations.open_stream` relays the daemon's event stream for
+  one central, frame by frame, as the component parses it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import unquote
 
@@ -38,9 +40,11 @@ from openccu_loom_client.on_behalf_of import ON_BEHALF_OF_HEADER
 from openccu_loom_client.operations._base import _OperationsBase
 from openccu_loom_client.operations.system import SystemOperations
 from openccu_loom_client.transport.http import DEVICE_CENTRAL_QUERY
+from openccu_loom_client.transport.ws import WsTransport
 from openccu_loom_client.wire.rest import EditorComponentManifest, EditorRoute
 
 if TYPE_CHECKING:
+    from openccu_loom_client.config import LoomConfig
     from openccu_loom_client.transport.http import HttpTransport
 
 # Where the daemon serves the editor module (``EditorComponentManifest.module_url``).
@@ -75,6 +79,13 @@ _STRIPPED_HEADERS: Final = frozenset(
 
 # Path segments that would move a call out of the route that covered it.
 _DOT_SEGMENTS: Final = frozenset({".", ".."})
+
+# What the editor stream subscribes to: everything, as the daemon's own UI
+# does — the component picks the frames it renders.
+_STREAM_TOPICS: Final = ("*",)
+
+EditorFrameHandler = Callable[[dict[str, Any]], None]
+"""Receives each frame of an :class:`EditorFrameStream`, as decoded from the wire."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -121,14 +132,84 @@ def route_allowed(*, routes: Iterable[EditorRoute], method: str, path: str) -> b
     return False
 
 
+class EditorFrameStream:
+    """
+    The daemon's event stream for one editor central, relayed frame by frame.
+
+    A connection of its own, never the consumer's event stream: it subscribes
+    to every topic and without the onboarding filter (``released_only``),
+    because the editor configures exactly the devices an ecosystem backend
+    withholds until they are released. The stream answers the daemon's
+    heartbeat and resumes after a reconnect itself; what reaches the handler
+    is each broadcast frame and each ``replay_lost`` as the daemon sent it,
+    which the component parses itself.
+
+    A frame whose payload names another central (``payload.central``) is
+    dropped: one daemon can front several CCUs, and their devices share
+    addresses such as the CCU's own radio channels, so the editor would show
+    another CCU's values. A frame naming no central passes.
+
+    Create it through :meth:`EditorOperations.open_stream`.
+    """
+
+    __slots__ = ("_central", "_on_frame", "_on_rejected", "_ws")
+
+    def __init__(
+        self,
+        *,
+        config: LoomConfig,
+        central: str,
+        on_frame: EditorFrameHandler,
+        on_rejected: Callable[[], None] | None = None,
+    ) -> None:
+        """Bind the stream to ``central``; the connection opens on :meth:`start`."""
+        self._central: Final = central
+        self._on_frame: Final = on_frame
+        self._on_rejected: Final = on_rejected
+        self._ws: Final = WsTransport(
+            config=replace(config, released_only=False),
+            initial_subscriptions=list(_STREAM_TOPICS),
+            on_frame=self._deliver,
+            on_auth_failed=self._rejected,
+        )
+
+    @property
+    def central(self) -> str:
+        """The daemon central whose frames the stream relays."""
+        return self._central
+
+    async def start(self) -> None:
+        """Open the connection and start relaying."""
+        await self._ws.start()
+
+    async def stop(self) -> None:
+        """Close the connection; no frame is relayed afterwards."""
+        await self._ws.stop()
+
+    def _deliver(self, frame: dict[str, object], /) -> None:
+        payload = frame.get("payload")
+        if isinstance(payload, dict):
+            named = payload.get("central")
+            if isinstance(named, str) and named and named != self._central:
+                return
+        self._on_frame(frame)
+
+    async def _rejected(self) -> None:
+        # The daemon refused the credential; the transport has stopped
+        # reconnecting, so the stream is over until the host opens a new one.
+        if self._on_rejected is not None:
+            self._on_rejected()
+
+
 class EditorOperations(_OperationsBase):
-    """The device editor relay: manifest, route check, relay, module, central."""
+    """The device editor relay: manifest, route check, relay, module, central, stream."""
 
-    __slots__ = ("_system",)
+    __slots__ = ("_config", "_system")
 
-    def __init__(self, *, transport: HttpTransport) -> None:
-        """Hold the transport, and the system operations ``resolve_central`` reads."""
+    def __init__(self, *, transport: HttpTransport, config: LoomConfig) -> None:
+        """Hold the transport, the config a stream connects with, and the system operations ``resolve_central`` reads."""
         super().__init__(transport=transport)
+        self._config: Final = config
         self._system: Final = SystemOperations(transport=transport)
 
     async def manifest(self) -> EditorComponentManifest | None:
@@ -237,3 +318,30 @@ class EditorOperations(_OperationsBase):
                 return entry.name
         msg = f"no central of the daemon reports CCU serial {serial!r}"
         raise LoomEditorCentralUnresolvedError(msg)
+
+    async def open_stream(
+        self,
+        *,
+        central: str,
+        on_frame: EditorFrameHandler,
+        on_rejected: Callable[[], None] | None = None,
+    ) -> EditorFrameStream:
+        """
+        Open the daemon's event stream for the editor of ``central``.
+
+        ``central`` is the name :meth:`resolve_central` returns; frames naming
+        another central are dropped (:class:`EditorFrameStream`). ``on_frame``
+        runs on the stream's read loop for every relayed frame and must not
+        block. ``on_rejected`` runs once if the daemon refuses the credential,
+        after which the stream relays nothing more. The caller stops the
+        returned stream with :meth:`EditorFrameStream.stop`.
+
+        Raises :class:`LoomEditorCentralUnresolvedError` for an empty
+        ``central``, before connecting.
+        """
+        if not central:
+            msg = "an editor stream needs the daemon central of its devices"
+            raise LoomEditorCentralUnresolvedError(msg)
+        stream = EditorFrameStream(config=self._config, central=central, on_frame=on_frame, on_rejected=on_rejected)
+        await stream.start()
+        return stream

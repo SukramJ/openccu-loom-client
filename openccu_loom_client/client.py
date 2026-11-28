@@ -284,7 +284,7 @@ class LoomClient:
         self.warnings: Final = WarningsOperations(transport=self._http)
         # The device editor relay an embedding integration runs (daemon ADR
         # 0089; api 19, an older daemon answers the manifest with 404).
-        self.editor: Final = EditorOperations(transport=self._http)
+        self.editor: Final = EditorOperations(transport=self._http, config=self._config)
 
     # ---- public state access ----
 
