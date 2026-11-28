@@ -1,3 +1,21 @@
+# Version 2026.11.15 (2026-11-28)
+
+- **Device editor event stream.** `editor.open_stream(central=…,
+on_frame=…, on_rejected=…)` opens the daemon's event stream for the
+  editor component of one central and returns an `EditorFrameStream`
+  (`stop()` ends it). It is a connection of its own: it subscribes to
+  every topic and without `released_only`, because the editor configures
+  exactly the devices an ecosystem backend withholds until they are
+  released. Each broadcast frame and each `replay_lost` reaches
+  `on_frame` as decoded from the wire, for the component to parse; the
+  stream answers the heartbeat and resumes after a reconnect itself, and
+  a reconnect with no cursor to resume from hands on a
+  `{"op": "replay_lost"}` of its own. Frames whose payload names another
+  central are dropped. `on_rejected` runs once if the daemon refuses the
+  credential. Behind it, `WsTransport` gains `on_frame`, which relays
+  frames as decoded instead of queueing validated envelopes.
+  `EditorOperations` now takes the `LoomConfig` the stream connects with.
+
 # Version 2026.11.14 (2026-11-27)
 
 - **Device editor relay.** `LoomClient.editor` (also
