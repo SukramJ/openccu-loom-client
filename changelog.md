@@ -1,5 +1,16 @@
 # Version 2026.11.15 (2026-11-28)
 
+- **The WebSocket resume names the daemon lifetime.** The transport keeps
+  the epoch of the daemon's `{"op": "hello"}` frame with its cursor and
+  sends it back as `since_epoch` on resume (openccu-loom#1196, api
+  19.2.0). `seq` restarts with the daemon, so a restarted daemon that had
+  already published past the cursor used to replay events of its new
+  lifetime and confirm with `replay_done`: the client skipped the resync
+  and missed everything in between. Now the daemon answers `replay_lost`
+  and the client re-bootstraps. `replay_done` and `replay_lost` adopt the
+  epoch they carry; `WsTransport.epoch` exposes it. Applies to the event
+  stream and the editor stream alike; an older daemon sends no hello and
+  resumes on the cursor as before.
 - **Device editor event stream.** `editor.open_stream(central=…,
 on_frame=…, on_rejected=…)` opens the daemon's event stream for the
   editor component of one central and returns an `EditorFrameStream`
