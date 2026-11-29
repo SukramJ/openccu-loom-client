@@ -10,8 +10,10 @@ Implements the wire contract documented in
 - Subscribe / unsubscribe by topic-prefix patterns.
 - Server-pushed envelopes carry ``{topic, type, ts, seq, kind,
   payload}`` (see ``openccu_loom_client.wire.ws.WsEnvelope``).
-- Resume-after-reconnect via ``{"op":"subscribe", "since": <last_seq>}``
-  per ADR-0022.
+- Resume-after-reconnect via ``{"op":"subscribe", "since": <last_seq>,
+  "since_epoch": <epoch>}`` per ADR-0022; the epoch names the daemon
+  lifetime the cursor belongs to (the ``hello`` frame every connection
+  opens with), because ``seq`` restarts with the daemon.
 - ``replay_lost`` control frame signals the buffer aged the missing
   events out — caller must do a fresh ``GET /snapshot``.
 - Heartbeat: daemon pings every 30s, client must pong within 60s.
@@ -241,6 +243,13 @@ class WsTransport:
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._subscriptions: set[str] = set(initial_subscriptions or [])
         self._last_seq: int | None = None
+        # The daemon lifetime ``_last_seq`` belongs to, from the ``hello``
+        # frame. ``seq`` restarts at 0 with the daemon, so a cursor alone can
+        # land inside a restarted daemon's sequence and be answered with a
+        # replay of the wrong events; sent as ``since_epoch``, the daemon
+        # answers ``replay_lost`` instead. None until a hello arrives, and
+        # for a daemon that sends none.
+        self._epoch: str | None = None
         self._on_replay_lost: Final = on_replay_lost
         self._on_auth_failed: Final = on_auth_failed
         self._on_connection_state: Final = on_connection_state
@@ -348,6 +357,16 @@ class WsTransport:
         the right ``since`` cursor.
         """
         return self._last_seq
+
+    @property
+    def epoch(self) -> str | None:
+        """
+        The daemon lifetime :attr:`last_seq` belongs to, or ``None``.
+
+        Taken from the ``hello`` frame every connection opens with; the next
+        ``subscribe`` sends it back as ``since_epoch`` with the cursor.
+        """
+        return self._epoch
 
     @property
     def subscriptions(self) -> frozenset[str]:
@@ -580,6 +599,11 @@ class WsTransport:
             frame["released_only"] = True
         if self._last_seq is not None:
             frame["since"] = self._last_seq
+            # The epoch the cursor was read under. The hello of this
+            # connection arrives after this frame, so this is still the
+            # previous connection's.
+            if self._epoch is not None:
+                frame["since_epoch"] = self._epoch
         await self._send(frame=frame)
 
     async def _read_loop(self, *, ws: aiohttp.ClientWebSocketResponse) -> None:
@@ -703,8 +727,13 @@ class WsTransport:
             if (echo := frame.get("echo")) is not None:
                 pong["echo"] = echo
             await self._send(frame=pong)
+        elif op == "hello":
+            # The connection's first frame, ahead of every event: each seq
+            # noted from here on belongs to this lifetime.
+            self._adopt_epoch(frame=frame)
         elif op == "replay_done":
             seq = frame.get("seq")
+            self._adopt_epoch(frame=frame)
             _LOGGER.debug("replay_done at seq=%s", seq)
         elif op == "replay_lost":
             oldest = frame.get("oldest_seq")
@@ -727,6 +756,8 @@ class WsTransport:
             # queue-overflow path funnels through that same callback with a
             # -1 sentinel, and its cursor is perfectly good — adopting the
             # sentinel there would corrupt it.
+            # The anchor belongs to the lifetime the frame names.
+            self._adopt_epoch(frame=frame)
             if isinstance(oldest, int) and oldest >= 0:
                 self._last_seq = oldest
             else:
@@ -758,6 +789,12 @@ class WsTransport:
                     await self._on_auth_failed()
         else:
             _LOGGER.debug("unknown WS control op %r: %s", op, frame)
+
+    def _adopt_epoch(self, *, frame: dict[str, object]) -> None:
+        """Take the frame's ``epoch`` as the cursor's lifetime; a frame without one changes nothing."""
+        epoch = frame.get("epoch")
+        if isinstance(epoch, str) and epoch:
+            self._epoch = epoch
 
     async def _report_connection_state(self, *, connected: bool) -> None:
         """

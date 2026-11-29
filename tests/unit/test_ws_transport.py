@@ -858,3 +858,81 @@ class TestRelayingMode:
             await asyncio.sleep(0.5)
 
         assert seen == [1, 2]
+
+
+class TestResumeEpoch:
+    """The cursor carries the daemon lifetime it was read under (``hello`` → ``since_epoch``)."""
+
+    async def test_resume_sends_the_epoch_the_cursor_was_read_under(self, fake_daemon) -> None:
+        conns = {"n": 0}
+
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            conns["n"] += 1
+            await ws.send_str(json.dumps({"op": "hello", "epoch": f"life-{conns['n']}"}))
+            if conns["n"] == 1:
+                await asyncio.sleep(0.15)
+                await ws.send_str(_envelope(seq=42))
+                await asyncio.sleep(0.1)
+            else:
+                await asyncio.sleep(0.4)
+
+        cfg, rx = await fake_daemon(script)
+        transport = WsTransport(config=cfg, initial_subscriptions=["device.*"])
+        async with transport:
+            await asyncio.sleep(1.3)
+            assert transport.epoch == "life-2"  # the new connection's lifetime is adopted
+
+        subs = [f for f in rx if f.get("op") == "subscribe"]
+        assert len(subs) >= 2, f"expected a reconnect subscribe, got {subs}"
+        assert "since_epoch" not in subs[0]
+        assert subs[1].get("since") == 42
+        assert subs[1].get("since_epoch") == "life-1"
+
+    async def test_a_daemon_without_hello_gets_no_epoch(self, fake_daemon) -> None:
+        conns = {"n": 0}
+
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            conns["n"] += 1
+            if conns["n"] == 1:
+                await asyncio.sleep(0.15)
+                await ws.send_str(_envelope(seq=42))
+                await asyncio.sleep(0.1)
+            else:
+                await asyncio.sleep(0.4)
+
+        cfg, rx = await fake_daemon(script)
+        async with WsTransport(config=cfg, initial_subscriptions=["device.*"]):
+            await asyncio.sleep(1.3)
+
+        subs = [f for f in rx if f.get("op") == "subscribe"]
+        assert subs[1].get("since") == 42
+        assert "since_epoch" not in subs[1]
+
+    async def test_replay_lost_anchors_the_cursor_in_its_epoch(self, fake_daemon) -> None:
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            await ws.send_str(json.dumps({"op": "hello", "epoch": "old"}))
+            await asyncio.sleep(0.1)
+            await ws.send_str(json.dumps({"op": "replay_lost", "oldest_seq": 9, "epoch": "new"}))
+            await asyncio.sleep(0.2)
+
+        cfg, _rx = await fake_daemon(script)
+        transport = WsTransport(config=cfg, initial_subscriptions=["device.*"])
+        async with transport:
+            await asyncio.sleep(0.4)
+            assert (transport.last_seq, transport.epoch) == (9, "new")
+
+    async def test_hello_is_not_relayed(self, fake_daemon) -> None:
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            await ws.send_str(json.dumps({"op": "hello", "epoch": "e"}))
+            await asyncio.sleep(0.1)
+            await ws.send_str(_envelope(seq=1))
+            await asyncio.sleep(0.2)
+
+        cfg, _rx = await fake_daemon(script)
+        frames: list[dict] = []
+        transport = WsTransport(config=cfg, initial_subscriptions=["*"], on_frame=frames.append)
+        async with transport:
+            await asyncio.sleep(0.4)
+            assert transport.epoch == "e"
+
+        assert [f.get("op") or f.get("type") for f in frames] == ["datapoint.value_changed"]
