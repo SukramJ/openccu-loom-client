@@ -1582,7 +1582,7 @@ class WsEnvelopeKind(_TolerantStrEnum):
 class WsEnvelope(BaseModel):
     seq: int = Field(
         ...,
-        description='Monotonic, daemon-assigned sequence number. Strictly\nincreasing across the daemon\'s lifetime (resets to 0\non restart). Clients store the last received `seq` and\nreconnect with `{op:"subscribe", topics:[...], since:N}`\nto resume the stream.\n',
+        description='Monotonic, daemon-assigned sequence number. Strictly\nincreasing across the daemon\'s lifetime (resets to 0\non restart). Clients store the last received `seq`\ntogether with the `epoch` of the connection\'s\n`{op:"hello"}` frame and reconnect with\n`{op:"subscribe", topics:[...], since:N, since_epoch:"<epoch>"}`\nto resume the stream; a foreign epoch is answered\n`replay_lost` (see wsapi.json `hello` and `resume`).\n',
         ge=1,
     )
     kind: WsEnvelopeKind
@@ -3975,7 +3975,9 @@ class Surface(BaseModel):
         ..., description='"explicit", "profile <name>[, <name>…]" or "pin" (surface.Report.LevelOrigin).'
     )
     profiles: list[str] = Field(..., description="The selected controller profiles, sorted.")
-    extensions: list[str] = Field(..., description="The enabled ahead-of-matter.js register IDs, sorted.")
+    extensions: list[str] = Field(
+        ..., description="The enabled ahead-of-matter.js register IDs without the retired ones, sorted."
+    )
     assembled: bool = Field(..., description="The report reads the assembled topology (after the first assembly).")
     withheld_count: int = Field(..., description="Elements the level policy withheld an endpoint for.")
     warning_count: int = Field(..., description="Warn decisions: elements a policy keeps and flags (surface.Warn).")
@@ -5683,7 +5685,9 @@ class SurfaceReport(BaseModel):
     )
     decisions: list[SurfaceDecision] = Field(..., description="Every decision of the policy chain, in its order.")
     effective: SurfaceEffective
-    extensions: list[str] = Field(..., description="The enabled ahead-of-matter.js register IDs, sorted.")
+    extensions: list[str] = Field(
+        ..., description="The enabled ahead-of-matter.js register IDs without the retired ones, sorted."
+    )
     level: str = Field(..., description="The specification level the surface is composed at.")
     level_origin: str = Field(..., description='"explicit", "profile <name>[, <name>…]" or "pin".')
     policies: str = Field(..., description="The digest of the policies, 64 hex digits.")

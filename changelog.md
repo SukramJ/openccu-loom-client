@@ -1,5 +1,9 @@
-# Version 2026.11.15 (2026-11-28)
+# Version 2026.11.15 (2026-11-29)
 
+- **Wire layer regenerated from openccu-loom v0.110.0** (api 19.2.1,
+  #266). Descriptions only: `seq` documents the resume with `since_epoch`,
+  and the surface report's `extensions` leaves out retired register IDs.
+  No field is added, removed or renamed.
 - **The WebSocket resume names the daemon lifetime.** The transport keeps
   the epoch of the daemon's `{"op": "hello"}` frame with its cursor and
   sends it back as `since_epoch` on resume (openccu-loom#1196, api
