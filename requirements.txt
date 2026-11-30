@@ -1,4 +1,4 @@
-aiohomematic==2026.11.6
+aiohomematic==2026.11.7
 aiohttp>=3.14.5
 pydantic>=2.14.3
 python-slugify>=9.2.0
