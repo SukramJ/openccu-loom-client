@@ -40,7 +40,7 @@ jobs:
           token: ${{ secrets.LOOM_REPOS_TOKEN || github.token }}
 
       - name: Set up Go
-        uses: actions/setup-go@v7.0.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: openccu-loom/go.mod
 
