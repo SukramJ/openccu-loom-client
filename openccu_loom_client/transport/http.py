@@ -150,6 +150,10 @@ class HttpTransport:
         """Configure the transport; the session opens on :meth:`connect`."""
         self._config: Final = config
         self._external_session: Final = session
+        # Applied per request, not only on the connector this transport builds:
+        # a session handed in by the caller (Home Assistant's shared one)
+        # verifies certificates whatever ``verify_tls`` says.
+        self._ssl: Final = config.verify_tls
         self._backoff_sequence: Final = backoff_sequence
         self._session: aiohttp.ClientSession | None = session
         self._info: Info | None = None
@@ -649,6 +653,7 @@ class HttpTransport:
             async with self._session.request(
                 method,
                 url,
+                ssl=self._ssl,
                 params=params,
                 json=json_body,
                 headers=headers,
@@ -759,6 +764,7 @@ class HttpTransport:
             async with self._session.request(
                 method,
                 url,
+                ssl=self._ssl,
                 params=params,
                 headers=headers,
                 timeout=client_timeout,
@@ -852,6 +858,7 @@ class HttpTransport:
             async with self._session.request(
                 method,
                 url,
+                ssl=self._ssl,
                 params=params,
                 data=form,
                 headers=headers,
@@ -928,6 +935,7 @@ class HttpTransport:
             async with self._session.request(
                 method,
                 url,
+                ssl=self._ssl,
                 params=params,
                 json=json_body,
                 headers=headers,
