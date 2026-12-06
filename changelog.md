@@ -6,6 +6,11 @@
   its entry's unique_id, which is the anchor once the system has moved to
   hardware with another serial; matching the live serial alone left the
   editor without a central after such a move.
+- **`DiscoveredDaemon.keys`**: `parse_txt_record` reads the TXT key
+  `keys` (daemon api 20.3.0), the key anchors that differ from the live
+  serials in `ccus`. A setup keyed on a system's old serial recognises the
+  daemon of a moved central by it. The record does not pair an anchor with
+  a live serial.
 
 # Version 2026.12.1 (2026-12-06)
 

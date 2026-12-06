@@ -14,7 +14,8 @@ daemon; from api 13.5.0 on also ``txtvers``, ``deploy`` (the vocabulary of
 :func:`~openccu_loom_client.capabilities.login_paths` derives them; absent
 when there are none); from api 16.6.0 on also ``id``, the installation's
 identity that ``/info`` serves as ``instance_id`` (absent when the daemon runs
-without its database).
+without its database); from api 20.3.0 on also ``keys``, the key anchors that
+differ from the live serials in ``ccus`` (absent when none does).
 
 The TXT rules are RFC 6763's: keys are case-insensitive (section 6.4), a key
 that occurs more than once counts by its first occurrence (section 6.4), and
@@ -85,6 +86,17 @@ class DiscoveredDaemon:
     database.
     """
 
+    keys: tuple[str, ...] = ()
+    """
+    The key anchors (TXT ``keys``) that differ from the live serials in :attr:`ccus`.
+
+    A central keeps the first serial it resolved as its anchor when the system
+    moves to hardware with another serial, and the daemon builds its hub keys
+    from it. The record lists only anchors that differ from a live serial, and
+    it does not pair them with one: a setup keyed on the old serial finds it
+    here. Empty on a daemon older than api 20.3.0 and when no central moved.
+    """
+
 
 def parse_txt_record(*, properties: Mapping[str, str | bytes | None]) -> DiscoveredDaemon:
     """
@@ -106,6 +118,7 @@ def parse_txt_record(*, properties: Mapping[str, str | bytes | None]) -> Discove
         ingress=values.get("ingress"),
         login_paths=frozenset(_items(value=values.get("auth"))),
         instance_id=values.get("id"),
+        keys=tuple(_items(value=values.get("keys"))),
     )
 
 
