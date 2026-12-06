@@ -415,6 +415,7 @@ class Reason(_TolerantStrEnum):
     not_supported_by_system = "not_supported_by_system"
     missing_scope = "missing_scope"
     not_ready = "not_ready"
+    addon_not_running = "addon_not_running"
 
 
 class Feature(BaseModel):
@@ -423,6 +424,10 @@ class Feature(BaseModel):
     reason: Reason
     scope: str | None = Field(
         None, description="The credential scope that would grant it, when `reason` is `missing_scope`."
+    )
+    addon: str | None = Field(
+        None,
+        description="The add-on that would provide it, when `reason` is `addon_not_running` (for example `Logic`).",
     )
 
 
@@ -642,6 +647,10 @@ class CentralFeatureState(BaseModel):
         None,
         description="The credential scope that would grant the feature, when\n`reason` is `missing_scope` (for example `power` or `backup`).\n",
     )
+    addon: str | None = Field(
+        None,
+        description="The add-on that would provide the feature, when `reason` is\n`addon_not_running`: it is installed on the system but does not\nrun (for example `Logic` on openccu-lite).\n",
+    )
 
 
 class SystemType(_TolerantStrEnum):
@@ -684,7 +693,14 @@ class SystemCCUEntry(BaseModel):
     )
     version: str | None = None
     hostname: str | None = None
-    serial: str | None = None
+    serial: str | None = Field(
+        None,
+        description="The live serial the system reports (last ten characters): it\nnames the hardware, and changes when the central moves to a\nnew box.\n",
+    )
+    key_serial: str | None = Field(
+        None,
+        description="The central's key anchor (ADR 0096, last ten characters): the\nserial every hub, internal and virtual-remote `unique_id` is\nbuilt from. Pinned from the first serial the central resolves\nand kept across a move to new hardware, so it differs from\n`serial` after a move. A client that keyed its setup on the old\n`serial` matches the moved central by this value.\n",
+    )
     url: AnyUrl | None = None
     is_ha_app: bool
     configured_interfaces: list[str]
@@ -2578,6 +2594,10 @@ class CentralBehavior(BaseModel):
         None,
         description="Periodic sysvar-refresh cadence as a Go time.Duration (nanoseconds). 0 = compiled-in default (5m).",
     )
+    sysvar_value_change: bool | None = Field(
+        None,
+        description="Let the CCU push system variable values through its ValueChange long polling between the periodic refreshes, which keep running (default false). A CCU without the ValueChange methods stays on the periodic refresh. Experimental: the methods are in no OpenCCU release yet.",
+    )
     enable_device_firmware_check: bool | None = Field(
         None,
         description="Surface per-device firmware-update entities (default true — a deliberate divergence from the reference stack's false default).",
@@ -3992,6 +4012,14 @@ class NodeWarning(BaseModel):
     since: AwareDatetime | None = Field(None, description="When the host first saw it; absent when unknown.")
 
 
+class HostSecret(BaseModel):
+    label: str = Field(..., description="What the value is, in the host's language, e.g. API URL.")
+    value: str = Field(..., description="The secret itself.")
+    hint: str | None = Field(
+        None, description="Where the value goes, in one line in the host's language; absent when the host gives none."
+    )
+
+
 class Counter(BaseModel):
     code: str = Field(..., description="The counter's stable machine name, e.g. discards.")
     value: int = Field(..., description="The count since the host started.", ge=0)
@@ -4907,7 +4935,11 @@ class CentralRow(BaseModel):
     )
     serial: str | None = Field(
         None,
-        description='CCU hardware serial, set when the central is adopted from SSDP/UPnP discovery. Empty for YAML / manually-entered rows. Lets discovery mark a CCU "already configured" by serial regardless of its host.',
+        description='The system\'s live serial, set when the central is adopted from SSDP/UPnP discovery and recorded from every connect, so it follows a move to new hardware. Lets discovery mark a system "already configured" by serial regardless of its host.',
+    )
+    key_serial: str | None = Field(
+        None,
+        description="The central's key anchor (ADR 0096): the serial every hub, internal and virtual-remote unique_id is built from. Pinned from the first serial the central resolves and kept across a move to new hardware; set it to the old system's serial when re-creating a central for a replaced system, clear it to pin the live serial again on the next connect. Stored as its last ten characters; setting a value another central holds is refused with 400 (the stored value itself is accepted on a re-save). Omitted on a write keeps the stored value; hidden like `serial`.",
     )
     port: int | None = Field(
         None,
@@ -5567,6 +5599,10 @@ class Status5(BaseModel):
         None,
         description="Whether the host's admin check admits this request (0.6.0); present when the host decides admin rights, absent in token mode, where `csrf_token` says it.",
     )
+    admin_secret: bool | None = Field(
+        None,
+        description="True when admin rights take the host's admin secret (0.18.0, Options.AdminSecret): the page asks the user for it and sends it in `X-Fabric-UI-Token`; `admin` says whether this request carried it. Absent otherwise.",
+    )
     node_registry: bool | None = Field(
         None,
         description="Whether the host keeps a node registry (0.6.0): `POST /nodes` creates a node and a `managed` node can be renamed and deleted. Absent without one.",
@@ -5589,6 +5625,10 @@ class Status5(BaseModel):
     warnings: list[NodeWarning] | None = Field(
         None,
         description="The host's findings about its own configuration; absent when the host reports none (no Options.Warnings), empty when it finds nothing.",
+    )
+    host_secrets: list[HostSecret] | None = Field(
+        None,
+        description="Values of the host an administrator needs and nobody else may read (0.17.0, Options.HostSecrets), e.g. an API token the host created or a URL that carries it. Only in the answer to a request with admin rights in host mode (`Options.Admin` set) or (0.18.0) with the host's admin secret, as the onboarding codes; absent in token mode with a drawn token, where this route hands the token to every reader, and for any other request and when the host reports none (no Options.HostSecrets), empty when it has none to show. Never logged. Host-wide: every node's status carries the same list.",
     )
     counters: list[Counter] | None = Field(
         None,

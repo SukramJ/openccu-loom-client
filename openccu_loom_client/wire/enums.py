@@ -406,6 +406,7 @@ class Feature(_TolerantStrMixinEnum):
 
 
 class FeatureReason(_TolerantStrMixinEnum):
+    AddonNotRunning = "addon_not_running"
     MissingScope = "missing_scope"
     NotReady = "not_ready"
     NotSupported = "not_supported_by_system"
@@ -916,19 +917,12 @@ class RecoveryResult(_TolerantStrMixinEnum):
 
 
 class RecoveryStage(_TolerantStrMixinEnum):
+    AfterReconnect = "after_reconnect"
     Cooldown = "cooldown"
-    DataLoading = "data_loading"
-    Detecting = "detecting"
-    Failed = "failed"
-    Heartbeat = "heartbeat"
     Idle = "idle"
-    RPCChecking = "rpc_checking"
-    Reconnecting = "reconnecting"
-    Recovered = "recovered"
-    StabilityCheck = "stability_check"
-    SyncHubData = "sync_hub_data"
-    TCPChecking = "tcp_checking"
-    WarmingUp = "warming_up"
+    Probe = "probe"
+    Readiness = "readiness"
+    Register = "register"
 
 
 class RegaScript(_TolerantStrMixinEnum):
