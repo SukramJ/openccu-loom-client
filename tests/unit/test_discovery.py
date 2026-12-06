@@ -43,6 +43,19 @@ def test_a_full_new_style_record() -> None:
     )
 
 
+def test_key_anchors_of_moved_centrals() -> None:
+    """``keys`` lists the anchors that differ from the live serials, comma-separated like ``ccus``."""
+    parsed = parse_txt_record(properties={"ccus": "NEW0000001,SAME000002", "keys": "OLD0000001 , ,OLD0000003"})
+
+    assert parsed.ccus == ("NEW0000001", "SAME000002")
+    assert parsed.keys == ("OLD0000001", "OLD0000003")
+
+
+def test_a_record_without_keys_has_no_anchors() -> None:
+    assert parse_txt_record(properties={"ccus": "1234567", "keys": ""}).keys == ()
+    assert parse_txt_record(properties={"ccus": "1234567"}).keys == ()
+
+
 def test_an_old_style_record_leaves_the_new_keys_absent() -> None:
     parsed = parse_txt_record(
         properties={
