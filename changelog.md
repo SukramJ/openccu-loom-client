@@ -1,3 +1,12 @@
+# Version 2026.12.2 (2026-12-06)
+
+- **The device editor finds a central by its key anchor.**
+  `editor.resolve_central(serial=…)` now matches the central's
+  `key_serial` first and its live `serial` second. Home Assistant passes
+  its entry's unique_id, which is the anchor once the system has moved to
+  hardware with another serial; matching the live serial alone left the
+  editor without a central after such a move.
+
 # Version 2026.12.1 (2026-12-06)
 
 - **Wire layer regenerated from openccu-loom v0.112.0** (api 20.4.0,
