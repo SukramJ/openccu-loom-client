@@ -1,3 +1,26 @@
+# Version 2026.12.1 (2026-12-06)
+
+- **Wire layer regenerated from openccu-loom v0.112.0** (api 20.4.0,
+  #270). `RecoveryStage` follows the daemon's move onto go-hmrpc: the old
+  stages (`detecting` … `recovered`, `failed`, `heartbeat`) are gone,
+  `readiness`, `probe`, `register` and `after_reconnect` are new. Nothing
+  outside `wire/` matched a removed value (closes #269). Also new:
+  `FeatureReason.addon_not_running` with the feature's `addon`,
+  `key_serial` on `SystemCCUEntry` and `CentralRow`, and
+  `CentralBehavior.sysvar_value_change`.
+- **Hub keys follow the daemon's key anchor.** Since api 20.3.0 the daemon
+  builds every hub, internal and virtual-remote `unique_id` from the
+  central's `key_serial`, which keeps the first serial the central
+  resolved when the system moves to new hardware. The client took the
+  central-id slot from the live `serial`, so after a move its keys no
+  longer matched the daemon's. It now takes `key_serial` and falls back to
+  `serial` on a daemon that reports no anchor; an injected serial still
+  wins.
+- **`list_ccus` passes the new fields on**: `key_serial` per central, and
+  `addon` per feature, so a config flow can say that the add-on providing
+  a feature is installed but not running (for example `Logic` on
+  openccu-lite).
+
 # Version 2026.11.15 (2026-11-29)
 
 - **Wire layer regenerated from openccu-loom v0.110.0** (api 19.2.1,

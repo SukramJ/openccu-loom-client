@@ -420,9 +420,19 @@ class TestSystemTypeAndFeatures:
         result = await list_ccus(host=mock_daemon.host, port=mock_daemon.port, token="tok-123456")
         assert result[0]["system_type"] == "openccu-lite"
         assert result[0]["features"] == {
-            "system.backup.create": {"available": False, "reason": "missing_scope", "scope": "backup"},
-            "hub.system_update.install": {"available": False, "reason": "not_supported_by_system", "scope": None},
-            "system.reboot": {"available": True, "reason": None, "scope": None},
+            "system.backup.create": {
+                "available": False,
+                "reason": "missing_scope",
+                "scope": "backup",
+                "addon": None,
+            },
+            "hub.system_update.install": {
+                "available": False,
+                "reason": "not_supported_by_system",
+                "scope": None,
+                "addon": None,
+            },
+            "system.reboot": {"available": True, "reason": None, "scope": None, "addon": None},
         }
         # Plain values, not wire enums: the config flow stores them as-is.
         assert type(result[0]["system_type"]) is str
@@ -430,6 +440,28 @@ class TestSystemTypeAndFeatures:
         # An older daemon reports neither.
         assert result[1]["system_type"] is None
         assert result[1]["features"] == {}
+        assert result[1]["key_serial"] is None
+
+    async def test_list_ccus_names_the_addon_and_the_key_anchor(self, mock_daemon: MockDaemon) -> None:
+        from openccu_loom_client.compat.aiohomematic.central import list_ccus
+
+        moved = {
+            **_LITE_ENTRY,
+            "serial": "0000NEWBOX123",
+            "key_serial": "OLDBOX1234",
+            "features": {"hub.sysvars": {"available": False, "reason": "addon_not_running", "addon": "Logic"}},
+        }
+        mock_daemon.get(f"{_BASE}/info", payload=_INFO)
+        mock_daemon.get(f"{_BASE}/system/ccu", payload=[moved])
+        result = await list_ccus(host=mock_daemon.host, port=mock_daemon.port, token="tok-123456")
+        assert result[0]["serial"] == "0000NEWBOX123"
+        assert result[0]["key_serial"] == "OLDBOX1234"
+        assert result[0]["features"]["hub.sysvars"] == {
+            "available": False,
+            "reason": "addon_not_running",
+            "scope": None,
+            "addon": "Logic",
+        }
 
 
 def _features_event(*, central: str, backup: bool) -> Any:
@@ -673,9 +705,11 @@ class TestSystemInformationChangedEvent:
 class TestSerialInjection:
     """An injected serial (HA entry.unique_id) fills the key central-id slot."""
 
-    async def _refresh(self, *, mock_daemon: MockDaemon, serial: str | None) -> str:
+    async def _refresh(
+        self, *, mock_daemon: MockDaemon, serial: str | None, entry: dict[str, Any] | None = None
+    ) -> str:
         mock_daemon.get(f"{_BASE}/info", payload=_INFO)
-        mock_daemon.get(f"{_BASE}/system/ccu", payload=[_CCU_ENTRY])
+        mock_daemon.get(f"{_BASE}/system/ccu", payload=[entry or _CCU_ENTRY])
         mock_daemon.get(f"{_BASE}/interfaces", payload=[])
         central = await _make_config(mock_daemon=mock_daemon, serial=serial).create_central()
         await central._client.connect()
@@ -689,6 +723,12 @@ class TestSerialInjection:
 
     async def test_daemon_serial_used_without_injection(self, mock_daemon: MockDaemon) -> None:
         assert await self._refresh(mock_daemon=mock_daemon, serial=None) == "daemon1234"
+
+    async def test_key_anchor_wins_over_the_live_serial(self, mock_daemon: MockDaemon) -> None:
+        # After a move to new hardware the daemon keeps keying on the old
+        # serial (key_serial); the live serial names the new box.
+        moved = {**_CCU_ENTRY, "serial": "0000NEWBOX999", "key_serial": "0000DAEMON1234"}
+        assert await self._refresh(mock_daemon=mock_daemon, serial=None, entry=moved) == "daemon1234"
 
 
 class TestActionCoordinators:

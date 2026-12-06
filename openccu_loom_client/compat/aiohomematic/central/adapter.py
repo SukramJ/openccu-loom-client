@@ -2325,7 +2325,16 @@ class LoomCentralAdapter:
         ccu_entry = next((c for c in ccus if getattr(c, "name", None) == self._name), None)
         if ccu_entry is None and ccus:
             ccu_entry = ccus[0]
-        daemon_serial = getattr(ccu_entry, "serial", None) if ccu_entry is not None else None
+        # The daemon builds every hub / internal / virtual-remote key from
+        # the central's key anchor (``key_serial``, daemon api 20.3.0, ADR
+        # 0096), which stays the first serial the central resolved when the
+        # system moves to new hardware; ``serial`` is the live one and then
+        # differs. An older daemon reports no anchor: its keys use ``serial``.
+        daemon_serial = (
+            (getattr(ccu_entry, "key_serial", None) or getattr(ccu_entry, "serial", None))
+            if ccu_entry is not None
+            else None
+        )
         # An injected serial (HA's entry.unique_id) wins over the daemon's,
         # so the live keys match the HA registry migration exactly.
         serial = self._serial or daemon_serial
