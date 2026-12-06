@@ -567,6 +567,10 @@ class WsTransport:
         async with self._session.ws_connect(
             url,
             headers=headers,
+            # Per connection, not only on the connector: a session handed in by
+            # the caller (Home Assistant's shared one) verifies certificates
+            # whatever ``verify_tls`` says.
+            ssl=self._config.verify_tls,
             heartbeat=None,  # daemon drives heartbeat; aiohttp default would double-ping
             max_msg_size=_MAX_WS_MSG_SIZE,  # cap per-frame size (aiohttp default 4 MiB)
         ) as ws:

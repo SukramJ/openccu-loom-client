@@ -1,3 +1,15 @@
+# Version 2026.12.3 (2026-12-06)
+
+- **Fix: `verify_tls=False` applies to a session the caller hands in.**
+  The REST and WebSocket transports applied `verify_tls` only to the
+  connector of a session they built themselves. A caller that passes its
+  own session — Home Assistant passes its shared one, which verifies
+  certificates — could not reach a daemon or an openccu-lite box with a
+  self-signed certificate, although the setup probe (which builds its own
+  session) succeeded: every request failed with `CERTIFICATE_VERIFY_FAILED`.
+  The transports now pass `ssl=verify_tls` with every request and with the
+  WebSocket connect. `verify_tls=True` keeps verifying, whatever session.
+
 # Version 2026.12.2 (2026-12-06)
 
 - **The device editor finds a central by its key anchor.**
