@@ -310,6 +310,7 @@ async def list_ccus(
         {
             "name": ccu.name,
             "serial": ccu.serial,
+            "key_serial": ccu.key_serial,
             "host": ccu.host,
             "model": ccu.model,
             "available": ccu.available,
@@ -319,6 +320,7 @@ async def list_ccus(
                     "available": state.available,
                     "reason": _plain(value=state.reason),
                     "scope": state.scope,
+                    "addon": state.addon,
                 }
                 for key, state in (ccu.features or {}).items()
             },

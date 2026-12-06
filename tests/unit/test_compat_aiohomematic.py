@@ -257,6 +257,7 @@ class TestListCcus:
                 SimpleNamespace(
                     name="Home",
                     serial="ABC123",
+                    key_serial=None,
                     host="ccu.local",
                     model="CCU3",
                     available=True,
@@ -275,6 +276,7 @@ class TestListCcus:
             {
                 "name": "Home",
                 "serial": "ABC123",
+                "key_serial": None,
                 "host": "ccu.local",
                 "model": "CCU3",
                 "available": True,
