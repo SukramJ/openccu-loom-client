@@ -302,18 +302,26 @@ class EditorOperations(_OperationsBase):
 
     async def resolve_central(self, *, serial: str) -> str:
         """
-        Name the daemon central of the CCU with hardware serial ``serial``.
+        Name the daemon central of the CCU with serial ``serial``.
 
         Wire: ``GET /system/ccu``; the result is the ``name`` of the entry
-        whose ``serial`` equals ``serial``. Raises
-        :class:`LoomEditorCentralUnresolvedError` for an empty ``serial`` and
-        when no entry reports it. Not cached: a caller that keeps the name
-        resolves it again after a reconnect.
+        whose key anchor (``key_serial``, daemon api 20.3.0) equals
+        ``serial``, else of the entry whose live ``serial`` does. The anchor
+        comes first: a caller keyed on it (Home Assistant's entry unique_id)
+        keeps naming the same central after the system moved to hardware
+        with another serial, and the daemon refuses an anchor another
+        central holds. Raises :class:`LoomEditorCentralUnresolvedError` for
+        an empty ``serial`` and when no entry reports it. Not cached: a
+        caller that keeps the name resolves it again after a reconnect.
         """
         if not serial:
             msg = "cannot resolve a daemon central for an empty CCU serial"
             raise LoomEditorCentralUnresolvedError(msg)
-        for entry in await self._system.list_system_ccus():
+        entries = await self._system.list_system_ccus()
+        for entry in entries:
+            if entry.key_serial and entry.key_serial == serial:
+                return entry.name
+        for entry in entries:
             if entry.serial and entry.serial == serial:
                 return entry.name
         msg = f"no central of the daemon reports CCU serial {serial!r}"

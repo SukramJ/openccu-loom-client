@@ -350,7 +350,7 @@ async def test_fetch_module_direct_sends_no_daemon_credential(editor) -> None:
 # ---- resolve_central ----
 
 
-def _ccu(name: str, serial: str | None) -> dict[str, object]:
+def _ccu(name: str, serial: str | None, key_serial: str | None = None) -> dict[str, object]:
     entry: dict[str, object] = {
         "name": name,
         "host": "10.0.0.1",
@@ -361,6 +361,8 @@ def _ccu(name: str, serial: str | None) -> dict[str, object]:
     }
     if serial is not None:
         entry["serial"] = serial
+    if key_serial is not None:
+        entry["key_serial"] = key_serial
     return entry
 
 
@@ -369,6 +371,27 @@ async def test_resolve_central_by_serial(editor) -> None:
     daemon.get(
         "/api/v1/system/ccu",
         payload={"entries": [_ccu("other", "SER0"), _ccu("ccu-main", "SER1"), _ccu("manual", None)]},
+    )
+    assert await ops.resolve_central(serial="SER1") == "ccu-main"
+
+
+async def test_resolve_central_by_key_anchor_after_a_move(editor) -> None:
+    """A central moved to new hardware answers to the serial its keys were built from."""
+    ops, _, daemon = editor
+    daemon.get(
+        "/api/v1/system/ccu",
+        payload={"entries": [_ccu("other", "SER0"), _ccu("ccu-main", "NEW1", key_serial="SER1")]},
+    )
+    assert await ops.resolve_central(serial="SER1") == "ccu-main"
+    assert await ops.resolve_central(serial="NEW1") == "ccu-main"
+
+
+async def test_resolve_central_prefers_the_key_anchor_over_a_live_serial(editor) -> None:
+    """The anchor names the central the caller's keys belong to, whatever another central's live serial says."""
+    ops, _, daemon = editor
+    daemon.get(
+        "/api/v1/system/ccu",
+        payload={"entries": [_ccu("old-box", "SER1"), _ccu("ccu-main", "NEW1", key_serial="SER1")]},
     )
     assert await ops.resolve_central(serial="SER1") == "ccu-main"
 
