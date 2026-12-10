@@ -1021,7 +1021,7 @@ class LoomStore:
             )
         return None
 
-    def attach_device_detail(self, *, detail: DeviceDetail) -> None:
+    def attach_device_detail(self, *, detail: DeviceDetail) -> bool:
         """
         Apply a full ``GET /devices/{addr}`` detail record.
 
@@ -1029,12 +1029,18 @@ class LoomStore:
         re-registers every channel in the detail. Channels that are no
         longer present in the new detail are removed; their
         data-points go with them.
+
+        Returns whether the device's firmware record changed: the installed
+        or available version, the CCU's update state, or the daemon's derived
+        update status. A device the store did not hold before counts as
+        changed; a device refused by the device cap does not.
         """
+        before = self._firmware_signature(address=detail.address)
         # DeviceDetail extends DeviceSummary, so we can pass it through
         # the upsert path that handles the common case.
         device = self._upsert_device_summary(summary=detail)
         if device is None:
-            return  # device cap reached — a net-new address was refused
+            return False  # device cap reached — a net-new address was refused
         device._attach_detail(
             firmware=detail.firmware,
             availability=detail.availability,
@@ -1049,6 +1055,14 @@ class LoomStore:
         stale_keys = [k for k in self._channels if k[0] == detail.address and k[1] not in new_numbers]
         for stale in stale_keys:
             self._drop_channel(key=stale)
+        return before != self._firmware_signature(address=detail.address)
+
+    def _firmware_signature(self, *, address: str) -> tuple[str | None, ...] | None:
+        """Return what an update entity shows of a device's firmware, or ``None`` when unknown."""
+        device = self._devices.get(address)
+        if device is None:
+            return None
+        return (device.firmware, device.available_firmware, device.firmware_update_state, device.update_status)
 
     def attach_channel_data_points(
         self,
@@ -1575,16 +1589,17 @@ class LoomStore:
                 dp.apply_calculated_availability(available=calc.available)
             self._clear_value_override(dp=dp)
 
-    async def refresh_device(self, *, address: str) -> None:
+    async def refresh_device(self, *, address: str) -> bool:
         """
         Re-fetch one device's detail (incl. firmware record) into the store.
 
-        Backs the compat ``DpUpdate.refresh_firmware_data``. No-op
-        without a transport.
+        Backs the compat ``DpUpdate.refresh_firmware_data``. Returns whether
+        the firmware record changed (:meth:`attach_device_detail`). No-op
+        without a transport, which returns ``False``.
         """
         if self._transport is None:
-            return
-        self.attach_device_detail(detail=await self._ops_devices.get_device_detail(address=address))
+            return False
+        return self.attach_device_detail(detail=await self._ops_devices.get_device_detail(address=address))
 
     async def update_device_firmware(self, *, address: str) -> None:
         """

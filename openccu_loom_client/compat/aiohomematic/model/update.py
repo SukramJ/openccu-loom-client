@@ -12,17 +12,41 @@ daemon's ``POST /devices/{addr}/firmware/update``.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from openccu_loom_client.canonical import canonical_unique_id
+from openccu_loom_client.compat.aiohomematic._upstream import DataPointStateChangedEvent
 from openccu_loom_client.wire.enums import DataPointCategory
 
 if TYPE_CHECKING:
+    from openccu_loom_client.compat.aiohomematic._upstream import EventBus as AioEventBus
     from openccu_loom_client.model import Device
     from openccu_loom_client.store import LoomStore
 
 _LOGGER: Final = logging.getLogger(__name__)
+
+
+def update_unique_id(*, store: LoomStore, address: str) -> str:
+    """Return the canonical unique id of a device's update data point, ``loom_<address>_update``."""
+    return canonical_unique_id(serial_suffix=store.serial_suffix, address=address, parameter="Update")
+
+
+async def publish_update_changed(*, ha_bus: AioEventBus, store: LoomStore, address: str) -> None:
+    """
+    Tell the device's update entity that its firmware record changed.
+
+    The entity subscribes to ``DataPointStateChangedEvent`` keyed by the update
+    data point's unique id and re-reads its state from the data point.
+    """
+    await ha_bus.publish(
+        event=DataPointStateChangedEvent(
+            timestamp=datetime.now(tz=UTC),
+            unique_id=update_unique_id(store=store, address=address),
+            new_value=None,
+        )
+    )
 
 
 class DpUpdate:
@@ -30,12 +54,13 @@ class DpUpdate:
 
     _category: ClassVar[DataPointCategory] = DataPointCategory.Update
 
-    __slots__ = ("_device", "_registered", "_store")
+    __slots__ = ("_device", "_ha_bus", "_registered", "_store")
 
-    def __init__(self, *, device: Device, store: LoomStore) -> None:
-        """Bind the update data point to its device and store."""
+    def __init__(self, *, device: Device, store: LoomStore, ha_bus: AioEventBus | None = None) -> None:
+        """Bind the update data point to its device, store and the bus its entity listens on."""
         self._device: Final = device
         self._store: Final = store
+        self._ha_bus: Final = ha_bus
         self._registered = False
 
     @property
@@ -46,11 +71,7 @@ class DpUpdate:
     @property
     def unique_id(self) -> str:
         """Return the canonical key ``loom_<address>_update``."""
-        return canonical_unique_id(
-            serial_suffix=self._store.serial_suffix,
-            address=self._device.address,
-            parameter="Update",
-        )
+        return update_unique_id(store=self._store, address=self._device.address)
 
     @property
     def device(self) -> Device:
@@ -121,8 +142,15 @@ class DpUpdate:
         self._registered = False
 
     async def refresh_firmware_data(self) -> None:
-        """Re-read the device's firmware record from the daemon."""
-        await self._store.refresh_device(address=self._device.address)
+        """
+        Re-read the device's firmware record from the daemon.
+
+        A changed record is announced to the update entity, as aiohomematic's
+        firmware refresh does; an unchanged one is not.
+        """
+        changed = await self._store.refresh_device(address=self._device.address)
+        if changed and self._ha_bus is not None:
+            await publish_update_changed(ha_bus=self._ha_bus, store=self._store, address=self._device.address)
 
     async def update_firmware(self, *, refresh_after_update_intervals: tuple[int, ...]) -> bool:
         """Trigger the OTA firmware update via the daemon."""
@@ -131,9 +159,9 @@ class DpUpdate:
         return True
 
 
-def make_update_data_point(*, device: Any, store: Any) -> DpUpdate:
+def make_update_data_point(*, device: Any, store: Any, ha_bus: AioEventBus | None = None) -> DpUpdate:
     """Build the firmware-update data point for one device."""
-    return DpUpdate(device=device, store=store)
+    return DpUpdate(device=device, store=store, ha_bus=ha_bus)
 
 
-__all__ = ["DpUpdate", "make_update_data_point"]
+__all__ = ["DpUpdate", "make_update_data_point", "publish_update_changed", "update_unique_id"]

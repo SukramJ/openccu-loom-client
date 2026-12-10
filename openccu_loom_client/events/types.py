@@ -47,6 +47,7 @@ from openccu_loom_client.wire.ws import (
     DataPointValueChangedPayload,
     DeviceAvailabilityChangedPayload,
     DeviceCreatedPayload,
+    DeviceFirmwareChangedPayload,
     DeviceMetadataChangedPayload,
     DeviceRefreshedPayload,
     DeviceReleasedPayload,
@@ -566,6 +567,28 @@ class DeviceMetadataChangedEvent(LoomEvent):
 
 
 @dataclass(slots=True, kw_only=True)
+class DeviceFirmwareChangedEvent(LoomEvent):
+    """
+    A device's firmware record changed (daemon api ≥ 20.5.0).
+
+    Fires when the installed version, the version the CCU offers or the
+    update state changes, so a change of the update state alone arrives too.
+    Rides the ``device.{address}.lifecycle`` topic like ``device.created``.
+    ``previous`` and ``current`` carry the record in the shape of the device
+    summary's ``firmware``; the daemon's derived ``update_status`` is not in
+    the payload, so a consumer that shows it re-reads the device detail.
+    """
+
+    payload: DeviceFirmwareChangedPayload
+    type_id: ClassVar[str] = "device.firmware_changed"
+
+    def __post_init__(self) -> None:
+        """Default the routing key to the payload's central name."""
+        if self.event_key is None:
+            self.event_key = self.payload.central
+
+
+@dataclass(slots=True, kw_only=True)
 class ScheduleChangedEvent(LoomEvent):
     """
     A channel's week profile changed (daemon api ≥ 7.6.0).
@@ -1000,6 +1023,7 @@ _EVENT_REGISTRY: Final[dict[str, tuple[Callable[..., LoomEvent], type[BaseModel]
         DeviceAvailabilityChangedPayload,
     ),
     DeviceMetadataChangedEvent.type_id: (DeviceMetadataChangedEvent, DeviceMetadataChangedPayload),
+    DeviceFirmwareChangedEvent.type_id: (DeviceFirmwareChangedEvent, DeviceFirmwareChangedPayload),
     DeviceRefreshedEvent.type_id: (DeviceRefreshedEvent, DeviceRefreshedPayload),
     ScheduleChangedEvent.type_id: (ScheduleChangedEvent, ScheduleChangedPayload),
     DeviceTriggerEvent.type_id: (DeviceTriggerEvent, DeviceTriggerPayload),

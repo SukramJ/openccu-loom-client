@@ -53,6 +53,7 @@ from openccu_loom_client.compat.aiohomematic._upstream import (
 )
 from openccu_loom_client.compat.aiohomematic.model.custom import custom_unique_id
 from openccu_loom_client.compat.aiohomematic.model.hub import legacy_sysvar_unique_id
+from openccu_loom_client.compat.aiohomematic.model.update import publish_update_changed
 from openccu_loom_client.events import (
     AlarmCountdownEvent,
     AlarmPanelChangedEvent,
@@ -64,6 +65,7 @@ from openccu_loom_client.events import (
     DataPointValueChangedEvent,
     DeviceAvailabilityChangedEvent as LoomDeviceAvailabilityChangedEvent,
     DeviceCreatedEvent as LoomDeviceCreatedEvent,
+    DeviceFirmwareChangedEvent as LoomDeviceFirmwareChangedEvent,
     DeviceMetadataChangedEvent as LoomDeviceMetadataChangedEvent,
     DeviceRemovedEvent as LoomDeviceRemovedEvent,
     ProgramChangedEvent,
@@ -110,6 +112,7 @@ def install_refresh_bridge(
     _wire_availability(group=group, store=store, ha_bus=ha_bus)
     _wire_alarm_events(group=group, store=store, ha_bus=ha_bus)
     _wire_schedules(group=group, store=store, ha_bus=ha_bus)
+    _wire_firmware(group=group, store=store, ha_bus=ha_bus)
 
 
 def _device_attrs(*, store: LoomStore, address: str) -> tuple[str, str, str | None]:
@@ -496,3 +499,28 @@ def _wire_central_and_lifecycle(
     group.subscribe(event_type=LoomDeviceCreatedEvent, handler=on_device_created)
     group.subscribe(event_type=LoomDeviceRemovedEvent, handler=on_device_removed)
     group.subscribe(event_type=LoomDeviceMetadataChangedEvent, handler=on_device_metadata_changed)
+
+
+def _wire_firmware(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEventBus) -> None:
+    """Bridge the daemon's firmware-change event to the device's update entity."""
+
+    async def on_device_firmware_changed(event: LoomDeviceFirmwareChangedEvent) -> None:
+        """
+        Re-read the device, then announce its update data point as changed.
+
+        The payload carries the firmware record but not the daemon's derived
+        ``update_status`` the update entity shows, so the device detail is
+        re-read first. The announcement follows only when the re-read changed
+        the store: a record the store already holds (a refresh of the entity
+        got there first) has been announced by that refresh.
+        """
+        address = event.payload.device_address
+        try:
+            changed = await store.refresh_device(address=address)
+        except Exception:
+            _LOGGER.debug("firmware re-read failed for %s", address, exc_info=True)
+            return
+        if changed:
+            await publish_update_changed(ha_bus=ha_bus, store=store, address=address)
+
+    group.subscribe(event_type=LoomDeviceFirmwareChangedEvent, handler=on_device_firmware_changed)

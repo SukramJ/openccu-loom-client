@@ -1,3 +1,20 @@
+# Version 2026.12.4 (2026-12-10)
+
+- **Wire layer regenerated from openccu-loom v0.114.0** (api 20.5.0,
+  #278). Adds `DeviceFirmwareChangedPayload` for the new
+  `device.firmware_changed` broadcast.
+- **A firmware change reaches the update entity** (#277).
+  `DeviceFirmwareChangedEvent` binds the daemon's `device.firmware_changed`
+  broadcast. The compat refresh bridge re-reads the device detail and
+  publishes `DataPointStateChangedEvent` for the device's update data
+  point, so Home Assistant's update entity shows a new offered version, an
+  installation or a changed update state without waiting for its next poll.
+  `DpUpdate.refresh_firmware_data` announces a changed record the same way.
+  `LoomStore.attach_device_detail` and `refresh_device` now return whether
+  the firmware record (installed and available version, update state,
+  derived update status) changed. A re-read that changes nothing announces
+  nothing.
+
 # Version 2026.12.3 (2026-12-06)
 
 - **Fix: `verify_tls=False` applies to a session the caller hands in.**
