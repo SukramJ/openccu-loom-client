@@ -2159,6 +2159,14 @@ class DeviceMetadataChangedPayload(BaseModel):
     device_address: str
 
 
+class DeviceFirmwareChangedPayload(BaseModel):
+    central: str
+    interface_id: str
+    device_address: str
+    previous: DeviceFirmware
+    current: DeviceFirmware
+
+
 class ScheduleChangedPayload(BaseModel):
     central: str
     interface_id: str
