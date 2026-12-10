@@ -1954,7 +1954,7 @@ class LoomCentralAdapter:
                 continue
             dp = self._update_data_points.get(address)
             if dp is None:
-                dp = make_update_data_point(device=device, store=store)
+                dp = make_update_data_point(device=device, store=store, ha_bus=self._ha_bus)
                 self._update_data_points[address] = dp
             out.append(dp)
         return out
