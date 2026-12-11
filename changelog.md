@@ -1,3 +1,12 @@
+# Version 2026.12.5 (2026-12-11)
+
+- **Fix: `device_coordinator.refresh_firmware_data` re-reads the firmware.**
+  It called `POST /devices/refresh`, which only lists the devices, so the
+  firmware records stayed as they were and Home Assistant's
+  `update_device_firmware_data` action changed nothing on the loom backend.
+  It now calls `POST /devices/firmware/refresh`, the daemon's firmware
+  sweep. Found by homematicip_local's three-way e2e firmware probe.
+
 # Version 2026.12.4 (2026-12-10)
 
 - **Wire layer regenerated from openccu-loom v0.114.0** (api 20.5.0,

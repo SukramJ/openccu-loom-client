@@ -2014,6 +2014,19 @@ class TestCreateBackupAndDownload:
         assert await central.create_backup_and_download() is None
 
 
+class TestRefreshFirmwareData:
+    """``device_coordinator.refresh_firmware_data`` asks the daemon for its firmware sweep."""
+
+    async def test_posts_the_firmware_sweep(self, connected) -> None:
+        central, mock_daemon = connected
+        mock_daemon.post(f"{_BASE}/devices/firmware/refresh", status=204)
+
+        await central.device_coordinator.refresh_firmware_data()
+
+        posts = [r for r in mock_daemon.requests if r.method == "POST"]
+        assert [r.path for r in posts] == [f"{_BASE}/devices/firmware/refresh"]
+
+
 class TestDeleteDeviceCallShape:
     """The adapter takes aiohomematic's (interface_id, device_address) shape."""
 
