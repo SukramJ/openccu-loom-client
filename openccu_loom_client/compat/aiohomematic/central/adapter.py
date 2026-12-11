@@ -318,9 +318,11 @@ class _DeviceCoordinator:
         await self._client.devices.delete_device(address=device_address)
 
     async def refresh_firmware_data(self) -> None:
-        # The daemon owns the firmware cache; a global re-pull is the
-        # closest equivalent to aiohomematic's per-central refresh.
-        await self._client.devices.refresh_all()
+        # The daemon owns the firmware cache; its firmware sweep re-reads the
+        # device descriptions and applies them to the device models. The
+        # general re-pull (POST /devices/refresh) only lists the devices and
+        # leaves the firmware records as they are.
+        await self._client.devices.refresh_firmware_data()
 
     async def create_central_links(self, *, address: str) -> None:
         await self._client.links.enable_central_links(address=address)
