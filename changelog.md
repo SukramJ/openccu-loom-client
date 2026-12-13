@@ -1,3 +1,11 @@
+# Version 2026.12.6 (2026-12-13)
+
+- **Wire layer regenerated from openccu-loom v0.115.0** (api 21.1.0,
+  #281). Adds `NodeState` with `state`, `pending_reason` and
+  `pending_since` on the node status, and the `Surface*` models. The
+  client does not consume them yet; `DAEMON_API_VERSION` is 21.1.0.
+- Bump `aiohomematic` to `2026.12.6` in `requirements.txt`.
+
 # Version 2026.12.5 (2026-12-13)
 
 - Bump `aiohomematic` to `2026.12.5` in `requirements.txt`.
