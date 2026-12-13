@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from builtins import list as list_aliased
 from enum import Enum, IntEnum, StrEnum
 from typing import Any, Literal
 
@@ -177,7 +178,7 @@ class RFInterfaceAssignRequest(BaseModel):
 
 class ConfigRepairRequest(BaseModel):
     dry_run: bool | None = True
-    channels: list[str] | None = Field(
+    channels: list_aliased[str] | None = Field(
         None, description="Restrict the repair to these channel addresses; every channel of the device otherwise."
     )
 
@@ -208,7 +209,7 @@ class ParamsetApplyTarget(BaseModel):
 
 class ParamsetApplyRequest(BaseModel):
     values: dict[str, Any] = Field(..., description="MASTER parameter values to apply, as in a single-channel PUT.")
-    targets: list[str] = Field(..., description="Target channel addresses.", min_length=1)
+    targets: list_aliased[str] = Field(..., description="Target channel addresses.", min_length=1)
     dry_run: bool | None = False
 
 
@@ -226,8 +227,8 @@ class ReadbackDivergence(BaseModel):
 
 
 class ParamsetWriteResult(BaseModel):
-    written: list[str] = Field(..., description="Parameter names sent to the CCU, sorted.")
-    readback_divergences: list[ReadbackDivergence] = Field(
+    written: list_aliased[str] = Field(..., description="Parameter names sent to the CCU, sorted.")
+    readback_divergences: list_aliased[ReadbackDivergence] = Field(
         ...,
         description="Every parameter whose stored value after the write differs from the sent value. Empty (with no readback_error) means every sent value is stored as sent.",
     )
@@ -250,7 +251,7 @@ class UISchemaChannel(BaseModel):
 class UISchemaGroup(BaseModel):
     id: str
     label: str
-    parameters: list[str] = Field(..., description="Names of the parameters this group contains.")
+    parameters: list_aliased[str] = Field(..., description="Names of the parameters this group contains.")
 
 
 class UISchemaValueListEntry(BaseModel):
@@ -284,8 +285,8 @@ class UISchemaPreset(BaseModel):
 
 
 class UISchemaVisibility(BaseModel):
-    show: list[str]
-    hide: list[str] | None = None
+    show: list_aliased[str]
+    hide: list_aliased[str] | None = None
     trigger: str = Field(..., description="Name of the parameter whose value drives the rule.")
     trigger_value: Any = Field(
         ..., description="Value of `trigger` that activates the rule, typed as that parameter is."
@@ -300,7 +301,7 @@ class UISchemaCrossValidation(BaseModel):
     param: str | None = None
     min_param: str | None = None
     max_param: str | None = None
-    applies_to_params: list[str] = Field(..., description="Every parameter the constraint touches.")
+    applies_to_params: list_aliased[str] = Field(..., description="Every parameter the constraint touches.")
     error: str | None = Field(None, description="Localised message to show when the constraint fails.")
 
 
@@ -340,12 +341,12 @@ class CustomDPSummary(BaseModel):
     )
     category: str
     channel_no: int
-    supported_operations: list[str]
+    supported_operations: list_aliased[str]
     kind: str | None = Field(
         None,
         description="Stable widget hint derived from the concrete Custom-DP\ntype — e.g. `light`, `light_color`, `light_color_temp`,\n`light_fixed_color`, `light_rgbw`, `cover_blind`,\n`cover_garage`, `climate_hmip`, `climate_rf`,\n`climate_simple`, `lock`, `siren`, `switch`,\n`text_display`. Drives the SPA's CDP-aware widget\nselection (ADR 0016). Empty when the kind classifier\ndoes not recognise the Custom-DP type.\n\nDeliberately not a closed enum: the empty value is\nreachable, so a schema that pinned the token set would\nreject a conforming response. The full token list is\npublished as the open `CustomDPKind` vocabulary in\n`assets/schemas/enums.json`; consumers keep a fallback\nfor tokens they do not know.\n",
     )
-    channels: list[int] | None = Field(
+    channels: list_aliased[int] | None = Field(
         None,
         description="CCU channels this Custom-DP is materialised on. The\ncurrent implementation always contains exactly the\nprimary channel (matching `channel_no`); future\niterations may expand to include sibling channels\npulled in via the `RebasedChannelGroupConfig`\nmechanism.\n",
     )
@@ -452,7 +453,7 @@ class Problem(BaseModel):
         None,
         description="Set on a `feature_unavailable` problem (HTTP 422): the\noperation needs a feature the target central does not offer\nright now. The same key and reason appear in that central's\n`features` map on `GET /system/ccu`.\n",
     )
-    errors: list[Error] | None = None
+    errors: list_aliased[Error] | None = None
 
 
 class Days(_TolerantIntEnum):
@@ -540,7 +541,7 @@ class PairingView(BaseModel):
 
 
 class PairingRequestList(BaseModel):
-    items: list[PairingView]
+    items: list_aliased[PairingView]
 
 
 class PairingApproveRequest(BaseModel):
@@ -565,7 +566,7 @@ class Warning(BaseModel):
 
 
 class WarningList(BaseModel):
-    items: list[Warning]
+    items: list_aliased[Warning]
 
 
 class DeploymentKind(_TolerantStrEnum):
@@ -593,7 +594,7 @@ class GroupMemberEntry(BaseModel):
     )
     device_model: str | None = Field(None, description='Parent device model (e.g. "HmIP-STHD").')
     channel_name: str | None = Field(None, description="CCU-assigned channel name, when the member is a channel.")
-    rooms: list[str] | None = Field(
+    rooms: list_aliased[str] | None = Field(
         None, description="Member's assigned rooms (channel's, falling back to the device's)."
     )
 
@@ -602,13 +603,13 @@ class CreateGroupRequest(BaseModel):
     type_id: str = Field(..., description="Group-type key (e.g. the HmIP heating-group type).")
     name: str = Field(..., description="Operator-facing group name.")
     forbid_single_operation: bool | None = Field(None, description='The "operate only via group" flag.')
-    members: list[str] | None = Field(None, description="Member channel/device addresses to assign.")
+    members: list_aliased[str] | None = Field(None, description="Member channel/device addresses to assign.")
 
 
 class UpdateGroupRequest(BaseModel):
     name: str
     forbid_single_operation: bool | None = None
-    members: list[str] | None = None
+    members: list_aliased[str] | None = None
 
 
 class GroupTypeEntry(BaseModel):
@@ -627,8 +628,10 @@ class SuitableMemberEntry(BaseModel):
     device_model: str | None = Field(None, description="Device model (e.g. HmIP-eTRV-2).")
     channel_name: str | None = Field(None, description="CCU-assigned channel name.")
     channel_no: int | None = Field(None, description="Channel number within the device.")
-    rooms: list[str] | None = Field(None, description="Rooms the channel (or its device) is assigned to.")
-    functions: list[str] | None = Field(None, description="Functions the channel (or its device) is assigned to.")
+    rooms: list_aliased[str] | None = Field(None, description="Rooms the channel (or its device) is assigned to.")
+    functions: list_aliased[str] | None = Field(
+        None, description="Functions the channel (or its device) is assigned to."
+    )
     config_pending: bool | None = Field(
         None,
         description="True when the device still has a pending configuration (CONFIG_PENDING) and cannot be assigned to a group yet; a client shows it as a non-selectable candidate with a hint.\n",
@@ -636,8 +639,8 @@ class SuitableMemberEntry(BaseModel):
 
 
 class SuitableMembersResponse(BaseModel):
-    assignable: list[SuitableMemberEntry]
-    leftover: list[SuitableMemberEntry]
+    assignable: list_aliased[SuitableMemberEntry]
+    leftover: list_aliased[SuitableMemberEntry]
 
 
 class CentralFeatureState(BaseModel):
@@ -703,7 +706,7 @@ class SystemCCUEntry(BaseModel):
     )
     url: AnyUrl | None = None
     is_ha_app: bool
-    configured_interfaces: list[str]
+    configured_interfaces: list_aliased[str]
     auth_enabled: bool | None = Field(
         None,
         description="Whether the CCU requires authentication on its own\ninterfaces. False both when the CCU runs unauthenticated and\nwhen its firmware does not answer the query — a status-page\nhint, not a security guarantee.\n",
@@ -734,7 +737,7 @@ class SystemCCUEntry(BaseModel):
         ...,
         description="What the central can do right now, keyed by feature\n(`hub.sysvars`, `hub.programs`, `hub.service_messages`,\n`system.reboot`, `system.backup.create`, `taxonomy.tree`,\n`install_mode`, …). Every known key is present. An unavailable\nfeature carries the reason: the system has no such feature, the\ndaemon's credential lacks the scope that grants it, or the\ncentral has not finished its first bring-up. A client hides an\nunavailable action instead of offering one that fails. Pushed\nlive as the `central.features_changed` WebSocket event.\n",
     )
-    ccu_interfaces: list[CcuInterface] | None = Field(
+    ccu_interfaces: list_aliased[CcuInterface] | None = Field(
         None,
         description="The interface adapters the CCU reports for itself — the\nCCU-side counterpart to `configured_interfaces`. Absent until\nthe first successful connect round; a difference between the\ntwo lists is the interesting signal.\n",
     )
@@ -764,13 +767,13 @@ class Component(BaseModel):
 
 class Health(BaseModel):
     status: Status2
-    components: list[Component]
+    components: list_aliased[Component]
 
 
 class Central(BaseModel):
     name: str | None = None
     host: str | None = None
-    interfaces: list[str] | None = None
+    interfaces: list_aliased[str] | None = None
 
 
 class CallbackPorts(BaseModel):
@@ -780,7 +783,7 @@ class CallbackPorts(BaseModel):
 
 class ConfigSnapshot(BaseModel):
     locale: str | None = None
-    centrals: list[Central] | None = None
+    centrals: list_aliased[Central] | None = None
     callback_ports: CallbackPorts | None = None
     features: dict[str, bool] | None = None
     extras: dict[str, str] | None = None
@@ -812,7 +815,7 @@ class TaxonomyNode(BaseModel):
     path: str = Field(..., description="The node's path inside the enum.")
     name: str
     icon: str | None = None
-    children: list[TaxonomyNode] | None = None
+    children: list_aliased[TaxonomyNode] | None = None
 
 
 class TaxonomyAssignment(BaseModel):
@@ -953,8 +956,10 @@ class CacheClearReport(BaseModel):
     paramsets: int = Field(..., description="Paramset-description rows removed.")
     values: int = Field(..., description="Persistent VALUES-cache rows removed (-1 for device-scoped deletes).")
     master: int = Field(..., description="Persisted MASTER-value rows removed (-1 for device-scoped deletes).")
-    centrals_reinit: list[str] = Field(..., description="Centrals that were re-initialized through the boot path.")
-    errors: list[str] | None = Field(
+    centrals_reinit: list_aliased[str] = Field(
+        ..., description="Centrals that were re-initialized through the boot path."
+    )
+    errors: list_aliased[str] | None = Field(
         None, description="Per-store errors collected during the clear; present only when the clear partially failed."
     )
 
@@ -1057,7 +1062,7 @@ class DataPointSummary(BaseModel):
         None,
         description="CCU descriptor TYPE (BOOL, INTEGER, FLOAT, ENUM, STRING, ACTION).\nSurfaced so the SPA can pick the right widget primitive\nwithout re-reading the paramset descriptor.\n",
     )
-    value_list: list[str] | None = Field(
+    value_list: list_aliased[str] | None = Field(
         None,
         description='Ordered enum labels for ENUM-typed parameters\n(e.g. ["BLACK","BLUE","GREEN","TURQUOISE","RED","PURPLE",\n"YELLOW","WHITE"] on HmIP-BSL COLOR). Empty for non-ENUM.\n',
     )
@@ -1188,7 +1193,7 @@ class SysvarUsageProgram(BaseModel):
 class SysvarUsage(BaseModel):
     central: str | None = None
     sysvar: str
-    programs: list[SysvarUsageProgram]
+    programs: list_aliased[SysvarUsageProgram]
 
 
 class SysvarSummary(BaseModel):
@@ -1199,7 +1204,7 @@ class SysvarSummary(BaseModel):
     value_type: str
     value: Any | None = None
     observed: bool
-    value_list: list[str] | None = None
+    value_list: list_aliased[str] | None = None
     min: float | None = Field(None, description="Declared lower bound from the CCU Rega response.")
     max: float | None = Field(None, description="Declared upper bound from the CCU Rega response.")
     is_internal: bool | None = Field(
@@ -1308,7 +1313,9 @@ class AuditEntry(BaseModel):
     peer: str | None = Field(None, description="Peer address for link operations.")
     parameter: str | None = Field(None, description="Parameter name for single-parameter writes.")
     note: str | None = Field(None, description="Free-form context (e.g. profile ID for active_profile changes).")
-    changes: list[Change] | None = Field(None, description="Per-parameter before/after pairs for paramset writes.")
+    changes: list_aliased[Change] | None = Field(
+        None, description="Per-parameter before/after pairs for paramset writes."
+    )
 
 
 class AlarmMessage(BaseModel):
@@ -1343,8 +1350,10 @@ class ServiceMessage(BaseModel):
         None, description="When the message last recurred. Omitted when the CCU reports no\nsuch occurrence.\n"
     )
     counter: int
-    rooms: list[str] | None = Field(None, description="Rooms assigned to the triggering channel.")
-    functions: list[str] | None = Field(None, description="Functions (Gewerke) assigned to the triggering channel.")
+    rooms: list_aliased[str] | None = Field(None, description="Rooms assigned to the triggering channel.")
+    functions: list_aliased[str] | None = Field(
+        None, description="Functions (Gewerke) assigned to the triggering channel."
+    )
     quittable: bool
     display_name: str | None = Field(
         None,
@@ -1510,7 +1519,7 @@ class Query(BaseModel):
 
 
 class ValuesBatchRequest(BaseModel):
-    queries: list[Query] = Field(..., max_length=1000)
+    queries: list_aliased[Query] = Field(..., max_length=1000)
 
 
 class Result(BaseModel):
@@ -1525,7 +1534,7 @@ class Result(BaseModel):
 
 
 class ValuesBatchResponse(BaseModel):
-    results: list[Result]
+    results: list_aliased[Result]
 
 
 class CreateTokenResponse(BaseModel):
@@ -1544,23 +1553,23 @@ class UnIgnoreEntry(BaseModel):
 
 class Central1(BaseModel):
     central_name: str
-    patterns: list[UnIgnoreEntry]
+    patterns: list_aliased[UnIgnoreEntry]
 
 
 class UnIgnoreListResponse(BaseModel):
-    centrals: list[Central1]
+    centrals: list_aliased[Central1]
 
 
 class UnIgnoreUpdateRequest(BaseModel):
     central_name: str
-    patterns: list[str]
+    patterns: list_aliased[str]
 
 
 class UnIgnoreUpdateResponse(BaseModel):
     applied_count: int
-    parse_errors: list[str] | None = None
+    parse_errors: list_aliased[str] | None = None
     affected_devices: int | None = None
-    patterns: list[UnIgnoreEntry] | None = None
+    patterns: list_aliased[UnIgnoreEntry] | None = None
 
 
 class UnIgnoreReason(_TolerantStrEnum):
@@ -1691,8 +1700,8 @@ class SystemStatusChangedPayload(BaseModel):
     connection_state: str | None = None
     client_state: str | None = Field(None, description="hmenum.ClientState string form")
     callback_state: str | None = None
-    degraded_interfaces: list[str] | None = None
-    issues: list[str] | None = None
+    degraded_interfaces: list_aliased[str] | None = None
+    issues: list_aliased[str] | None = None
     event_at: AwareDatetime
 
 
@@ -1889,7 +1898,7 @@ class AlarmPanelEntity(BaseModel):
     name: str
     category: str
     state: State1
-    supported_modes: list[str] | None = None
+    supported_modes: list_aliased[str] | None = None
     available: bool
     master: bool | None = None
     code_arm_required: bool = Field(
@@ -1999,7 +2008,9 @@ class SecurityStateChangedPayload(BaseModel):
         None,
         description="The severity the fold left. Omitted on the first report\nafter start-up, where there is no previous value.\n",
     )
-    active_classes: list[ActiveClass] | None = Field(None, description="The classes contributing to `severity`.")
+    active_classes: list_aliased[ActiveClass] | None = Field(
+        None, description="The classes contributing to `severity`."
+    )
     open_faults: int = Field(..., description="Standing faults behind the fold.")
 
 
@@ -2044,8 +2055,10 @@ class TriggeredEventSummary(BaseModel):
 class EventGroupSummary(BaseModel):
     channel_address: str
     kind: str = Field(..., description='Short device-trigger flavour ("keypress", "impulse", "device_error").')
-    event_types: list[str] = Field(..., description="Lowercased member parameter names (event-type identifiers).")
-    parameters: list[str] = Field(..., description="Upper-case CCU parameter names of the member sources.")
+    event_types: list_aliased[str] = Field(
+        ..., description="Lowercased member parameter names (event-type identifiers)."
+    )
+    parameters: list_aliased[str] = Field(..., description="Upper-case CCU parameter names of the member sources.")
     available: bool
     last_triggered_event: TriggeredEventSummary | None = None
     unique_id: str = Field(
@@ -2231,10 +2244,10 @@ class SchemaField(BaseModel):
 
 
 class SchemaResponse(BaseModel):
-    sections: list[str] = Field(
+    sections: list_aliased[str] = Field(
         ..., description='Top-level config section names (e.g. ["logging", "north", "centrals"]).'
     )
-    fields: list[SchemaField]
+    fields: list_aliased[SchemaField]
 
 
 class Group(_TolerantStrEnum):
@@ -2380,7 +2393,7 @@ class SurfacesResponse(BaseModel):
         ...,
         description="How many CCUs this daemon serves. Above one it moves the\nshipped default of every surface marked\n`multi_central_visible`, so the editor needs it to explain\nwhy a default reads differently here than in the docs.\n",
     )
-    surfaces: list[SurfaceInfo]
+    surfaces: list_aliased[SurfaceInfo]
 
 
 class SurfacesRequest(BaseModel):
@@ -2492,7 +2505,7 @@ class InterfaceSpec(BaseModel):
 
 
 class VisibilityConfig(BaseModel):
-    un_ignore: list[str] | None = Field(
+    un_ignore: list_aliased[str] | None = Field(
         None,
         description="Patterns that promote parameters from the default-hidden set\ninto the visible data-point surface. Two forms are accepted:\na bare `PARAMETER`, which matches every VALUES paramset on\nany model and channel, or the fully-qualified\n`PARAMETER:PARAMSET@MODEL:CHANNEL`, where MODEL may be `all`\nand CHANNEL may be `all` or empty for any channel. A colon\nwithout an `@` is rejected.\n\nStored per central, effective across the whole fleet: a\npattern names a model, a channel and a parameter, none of\nwhich identify a CCU.\n",
     )
@@ -2553,7 +2566,7 @@ class State2(_TolerantStrEnum):
 
 class CentralPairingStatus(BaseModel):
     state: State2
-    scopes: list[str] | None = Field(None, description="The scopes an approved pairing granted.")
+    scopes: list_aliased[str] | None = Field(None, description="The scopes an approved pairing granted.")
     error: str | None = None
 
 
@@ -2593,11 +2606,13 @@ class CentralBehavior(BaseModel):
         None, description="Include CCU-internal system variables (default true)."
     )
     include_internal_programs: bool | None = Field(None, description="Include CCU-internal programs (default false).")
-    sysvar_markers: list[SysvarMarker] | None = Field(
+    sysvar_markers: list_aliased[SysvarMarker] | None = Field(
         None,
         description="Restrict the sysvar scan to entities whose CCU description starts with one of these markers. Empty includes everything that passes the internal filter.",
     )
-    program_markers: list[ProgramMarker] | None = Field(None, description="Program-scan equivalent of sysvar_markers.")
+    program_markers: list_aliased[ProgramMarker] | None = Field(
+        None, description="Program-scan equivalent of sysvar_markers."
+    )
     sysvar_scan_interval: int | None = Field(
         None,
         description="Periodic sysvar-refresh cadence as a Go time.Duration (nanoseconds). 0 = compiled-in default (5m).",
@@ -2635,7 +2650,7 @@ class ClimatePeriod(BaseModel):
 
 class ClimateWeekday(BaseModel):
     base_temperature: float
-    periods: list[ClimatePeriod]
+    periods: list_aliased[ClimatePeriod]
 
 
 class ClimateProfile(BaseModel):
@@ -2649,12 +2664,12 @@ class SimpleScheduleEntry(BaseModel):
         ge=1,
         le=75,
     )
-    weekdays: list[str]
+    weekdays: list_aliased[str]
     time: str
     condition: str | None = None
     astro_type: str | None = None
     astro_offset_minutes: int | None = None
-    target_channels: list[str] | None = None
+    target_channels: list_aliased[str] | None = None
     level: float
     level_2: float | None = None
     duration: str | None = Field(
@@ -2704,7 +2719,7 @@ class Schedule(BaseModel):
     active_profile: str | None = None
     active_profile_index: int | None = None
     profiles: dict[str, ClimateProfile] | None = None
-    simple_entries: list[SimpleScheduleEntry] | None = None
+    simple_entries: list_aliased[SimpleScheduleEntry] | None = None
     color_capable: bool | None = Field(
         None,
         description="True when the device exposes per-switch-point colour/effect fields (universal lights) or an OUTPUT_BEHAVIOUR field (HmIP-BSL). The SPA shows a colour summary only when set.\n",
@@ -2829,7 +2844,7 @@ class CalculatedDPSummary(BaseModel):
 
 
 class CalculatedDPDetail(CalculatedDPSummary):
-    depends_on: list[str] | None = None
+    depends_on: list_aliased[str] | None = None
 
 
 class BackupEntry(BaseModel):
@@ -2969,7 +2984,7 @@ class NodeRef(BaseModel):
 class RoomEntry(BaseModel):
     name: str
     device_count: int
-    refs: list[NodeRef] | None = Field(
+    refs: list_aliased[NodeRef] | None = Field(
         None,
         description='The taxonomy nodes carrying this name, per central. Two nodes\nof one name (a "Küche" on two floors) are one entry with two\nrefs; omitted when no device carries a node reference.\n',
     )
@@ -3078,32 +3093,34 @@ class AlarmOutputCandidate(BaseModel):
     channel_address: str
     channel_no: int
     channel_name: str | None = None
-    rooms: list[str] | None = Field(None, description="The channel's CCU room assignments (picker filter/label).")
-    functions: list[str] | None = Field(
+    rooms: list_aliased[str] | None = Field(
+        None, description="The channel's CCU room assignments (picker filter/label)."
+    )
+    functions: list_aliased[str] | None = Field(
         None, description="The channel's CCU function assignments (picker filter/label)."
     )
-    classes: list[Class6] = Field(
+    classes: list_aliased[Class6] = Field(
         ...,
         description="Device-backed output classes this channel can carry, in canonical class order. The switched_siren class requires device-side auto-off (ON_TIME) and is only listed when the channel supports it.",
     )
     kind: str = Field(..., description="Stable custom-DP kind string (widget selection).")
-    available_tones: list[str] | None = Field(
+    available_tones: list_aliased[str] | None = Field(
         None, description="Raw acoustic tone wire values the siren offers (sirens only)."
     )
-    available_tone_labels: list[str] | None = Field(
+    available_tone_labels: list_aliased[str] | None = Field(
         None,
         description="Localised display labels for available_tones, same order. Absent when the server has no value translations.",
     )
-    available_lights: list[str] | None = Field(
+    available_lights: list_aliased[str] | None = Field(
         None, description="Raw optical pattern wire values the siren offers (sirens only)."
     )
-    available_light_labels: list[str] | None = Field(
+    available_light_labels: list_aliased[str] | None = Field(
         None, description="Localised display labels for available_lights, same order."
     )
-    available_soundfiles: list[str] | None = Field(
+    available_soundfiles: list_aliased[str] | None = Field(
         None, description="Raw soundfile wire values an MP3 player offers for the chirp class (e.g. SOUNDFILE_001)."
     )
-    available_soundfile_labels: list[str] | None = Field(
+    available_soundfile_labels: list_aliased[str] | None = Field(
         None, description="Localised display labels for available_soundfiles, same order."
     )
     dimmable: bool | None = Field(None, description="Level support for the alarm_light class.")
@@ -3122,15 +3139,19 @@ class AlarmRemoteKeyCandidate(BaseModel):
     channel_address: str
     channel_no: int
     channel_name: str | None = None
-    parameters: list[Parameter] = Field(
+    parameters: list_aliased[Parameter] = Field(
         ..., description="Press parameters this key offers, in dispatch order (PRESS_SHORT before PRESS_LONG)."
     )
 
 
 class AlarmModeReadiness(BaseModel):
     ready: bool = Field(..., description="True when the mode can be armed without `force`.")
-    blockers: list[str] | None = Field(None, description="Sensor ids currently blocking the arm into this mode.")
-    warnings: list[str] | None = Field(None, description="Sensor ids with non-blocking health warnings for this mode.")
+    blockers: list_aliased[str] | None = Field(
+        None, description="Sensor ids currently blocking the arm into this mode."
+    )
+    warnings: list_aliased[str] | None = Field(
+        None, description="Sensor ids with non-blocking health warnings for this mode."
+    )
 
 
 class State4(_TolerantStrEnum):
@@ -3162,7 +3183,9 @@ class AlarmZoneStatus(BaseModel):
     name: str
     state: State4 = Field(..., description="Arm-state-machine state.")
     mode: Mode | None = Field(None, description="Currently active (or, while arming, target) protection mode.")
-    bypassed: list[str] | None = Field(None, description="Sensor ids currently bypassed for the active/pending arm.")
+    bypassed: list_aliased[str] | None = Field(
+        None, description="Sensor ids currently bypassed for the active/pending arm."
+    )
     incident: Incident1 | None = Field(
         None, description="The zone's open incident, present only while `state` is `triggered`."
     )
@@ -3189,7 +3212,7 @@ class AlarmArmRequest(BaseModel):
         None, description="Arm despite readiness blockers, where the engine's blocker policy allows overriding."
     )
     skip_delay: bool | None = Field(None, description="Skip the configured exit delay and arm immediately.")
-    bypass: list[str] | None = Field(None, description="Sensor ids to bypass for this arm attempt.")
+    bypass: list_aliased[str] | None = Field(None, description="Sensor ids to bypass for this arm attempt.")
     code: str | None = Field(
         None,
         description="Alarm code supplied with the arm, when the zone's code policy requires one (or to surface a duress code). Never logged or persisted in cleartext.\n",
@@ -3224,7 +3247,7 @@ class AlarmCode(BaseModel):
         description="A PIN that disarms normally but fires a silent duress alarm. Only meaningful for the pin kind.\n",
     )
     perms: AlarmCodePerms
-    zones: list[str] | None = Field(None, description="Restrict to these zone ids; empty means every zone.")
+    zones: list_aliased[str] | None = Field(None, description="Restrict to these zone ids; empty means every zone.")
     binding: Any | None = Field(
         None,
         description="Engine-owned hardware-binding document for the keypad_slot / remote_key kinds; absent for pin codes.\n",
@@ -3244,7 +3267,7 @@ class AlarmCodeRequest(BaseModel):
     )
     duress: bool | None = None
     perms: AlarmCodePerms
-    zones: list[str] | None = None
+    zones: list_aliased[str] | None = None
     binding: Any | None = Field(None, description="Engine-owned hardware-binding document (keypad_slot / remote_key).")
     valid_from_ms: int | None = None
     valid_until_ms: int | None = None
@@ -3258,7 +3281,7 @@ class State5(_TolerantStrEnum):
 
 class AlarmArmAccepted(BaseModel):
     state: State5 = Field(..., description="Resulting zone state.")
-    bypassed: list[str] | None = Field(None, description="Sensor ids actually bypassed for this arm.")
+    bypassed: list_aliased[str] | None = Field(None, description="Sensor ids actually bypassed for this arm.")
     exit_delay_s: int | None = Field(
         None, description="Exit delay in seconds the zone is now counting down; 0 when armed immediately."
     )
@@ -3343,15 +3366,17 @@ class AlarmSensorCandidate(BaseModel):
     channel_name: str | None = None
     channel_type: str | None = None
     parameter: str
-    rooms: list[str] | None = None
-    functions: list[str] | None = None
+    rooms: list_aliased[str] | None = None
+    functions: list_aliased[str] | None = None
     sensor_type: SensorType | None = Field(None, description="The suggested alarm role.")
     security_class: SecurityClass | None = None
-    value_list: list[str] | None = Field(
+    value_list: list_aliased[str] | None = Field(
         None, description="The parameter's enumeration vocabulary; absent for a boolean."
     )
-    value_labels: list[str] | None = Field(None, description="Localized renderings of value_list, in the same order.")
-    active_values: list[str] | None = Field(
+    value_labels: list_aliased[str] | None = Field(
+        None, description="Localized renderings of value_list, in the same order."
+    )
+    active_values: list_aliased[str] | None = Field(
         None, description="Recommended active-value selection. Present only where the default rule would be wrong.\n"
     )
     recommended: bool | None = Field(None, description="Prefer this data point when a device offers several.")
@@ -3401,7 +3426,7 @@ class AlarmIncident(BaseModel):
     cause: str | None = Field(None, description="Machine-readable cause token that opened the incident.")
     cause_sensor_id: str | None = None
     cause_sensor_name: str | None = None
-    sources: list[AlarmSource] | None = Field(None, description="Every contributing data point, oldest first.")
+    sources: list_aliased[AlarmSource] | None = Field(None, description="Every contributing data point, oldest first.")
     started_at: AwareDatetime
     closed_at: AwareDatetime | None = Field(None, description="Absent while the incident is still running.")
     close_reason: CloseReason | None = None
@@ -3427,7 +3452,7 @@ class AlarmMotionResetResult(BaseModel):
         ...,
         description="Detectors whose write failed. Reported here rather than as an HTTP error: the verb ran, and a partial result is actionable.",
     )
-    sensors: list[AlarmTriggeredMotionSensor]
+    sensors: list_aliased[AlarmTriggeredMotionSensor]
 
 
 class Class10(_TolerantStrEnum):
@@ -3476,7 +3501,7 @@ class Sensor(BaseModel):
 class AlarmWalkTestStatus(BaseModel):
     active: bool
     started_at: AwareDatetime | None = None
-    sensors: list[Sensor] = Field(
+    sensors: list_aliased[Sensor] = Field(
         ..., description="One row per sensor enrolled in the zone, tracking walk-test coverage."
     )
 
@@ -3494,8 +3519,8 @@ class AcceptInboxDeviceRequest(BaseModel):
         None,
         description='Also rename each channel to "<name>:<channelNo>". Only consulted together with name. Defaults to false.',
     )
-    rooms: list[str] | None = None
-    functions: list[str] | None = None
+    rooms: list_aliased[str] | None = None
+    functions: list_aliased[str] | None = None
 
 
 class BulkUpdateMatterExposableResponse(BaseModel):
@@ -3539,7 +3564,7 @@ class CreateSysvarRequest(BaseModel):
         None,
         description="Human-readable label shown in the CCU UI. When set, creation routes through the Rega script (the native JSON-RPC create methods carry no description parameter).\n",
     )
-    value_list: list[str] | None = Field(None, description="Ordered list of enum labels for ENUM-type sysvars.")
+    value_list: list_aliased[str] | None = Field(None, description="Ordered list of enum labels for ENUM-type sysvars.")
     value_name_0: str | None = Field(
         None,
         description='False-state label for a binary (BOOL/ALARM) variable. Empty adopts the CCU\'s own "false" default. Setting a custom label routes creation through the Rega script.\n',
@@ -3610,15 +3635,15 @@ class ForceCloseEditSessionRequest(BaseModel):
 
 
 class GetAlarmStateResponse(BaseModel):
-    zones: list[AlarmZoneStatus]
+    zones: list_aliased[AlarmZoneStatus]
 
 
 class GetConfigChangesResponse(BaseModel):
-    fields: list[str]
+    fields: list_aliased[str]
 
 
 class GetDeviceTeamCandidatesResponse(BaseModel):
-    candidates: list[TeamCandidate]
+    candidates: list_aliased[TeamCandidate]
 
 
 class Device(BaseModel):
@@ -3634,7 +3659,7 @@ class Device(BaseModel):
 
 
 class GetDiagnosticsRSSIResponse(BaseModel):
-    devices: list[Device] | None = None
+    devices: list_aliased[Device] | None = None
 
 
 class GetPreferenceResponse(BaseModel):
@@ -3644,7 +3669,7 @@ class GetPreferenceResponse(BaseModel):
 
 class GetRestartPendingResponse(BaseModel):
     pending: bool
-    fields: list[str]
+    fields: list_aliased[str]
 
 
 class IgnoredCentral(BaseModel):
@@ -3673,24 +3698,24 @@ class InstallSystemUpdateRequest(BaseModel):
 
 
 class ListAllLinksResponse(BaseModel):
-    links: list[Link]
+    links: list_aliased[Link]
 
 
 class ListDeviceReplaceCandidatesResponse(BaseModel):
-    candidates: list[ReplaceCandidate]
+    candidates: list_aliased[ReplaceCandidate]
 
 
 class ListGroupTypesResponse(BaseModel):
-    types: list[GroupTypeEntry]
+    types: list_aliased[GroupTypeEntry]
 
 
 class ListLogsResponse(BaseModel):
     last_seq: int
-    records: list[LogRecord]
+    records: list_aliased[LogRecord]
 
 
 class ListSystemCCUResponse(BaseModel):
-    entries: list[SystemCCUEntry]
+    entries: list_aliased[SystemCCUEntry]
 
 
 class Event(BaseModel):
@@ -3702,13 +3727,13 @@ class Event(BaseModel):
     error_code: int | None = None
     central_state: str | None = None
     connection_state: str | None = None
-    degraded_interfaces: list[str] | None = None
-    issues: list[str] | None = None
+    degraded_interfaces: list_aliased[str] | None = None
+    issues: list_aliased[str] | None = None
     event_at: AwareDatetime
 
 
 class ListSystemStatusResponse(BaseModel):
-    events: list[Event]
+    events: list_aliased[Event]
 
 
 class LoginRequest(BaseModel):
@@ -3723,18 +3748,20 @@ class OpenEditSessionRequest(BaseModel):
 
 class PatchChannelRequest(BaseModel):
     name: str | None = None
-    rooms: list[str] | None = Field(
+    rooms: list_aliased[str] | None = Field(
         None,
         description="Replaces the channel's room assignments. Room names\nunknown to the CCU are silently skipped.\n",
     )
-    functions: list[str] | None = Field(
+    functions: list_aliased[str] | None = Field(
         None, description="Replaces the channel's function (Gewerk)\nassignments. Unknown names are silently skipped.\n"
     )
-    room_paths: list[str] | None = Field(
+    room_paths: list_aliased[str] | None = Field(
         None,
         description="Assign by node reference (`room/eg/kueche`) instead of by name;\nwins over `rooms` when both are given. A reference names one of\ntwo rooms that share a name. Paths come from `GET /taxonomy`.\n",
     )
-    function_paths: list[str] | None = Field(None, description="As `room_paths`, for functions (`function/licht`).")
+    function_paths: list_aliased[str] | None = Field(
+        None, description="As `room_paths`, for functions (`function/licht`)."
+    )
 
 
 class PatchDeviceRequest(BaseModel):
@@ -3743,13 +3770,15 @@ class PatchDeviceRequest(BaseModel):
         None,
         description='Also rename each channel to "<name>:<channelNo>". Only consulted together with name. Defaults to false.',
     )
-    rooms: list[str] | None = None
-    functions: list[str] | None = None
-    room_paths: list[str] | None = Field(
+    rooms: list_aliased[str] | None = None
+    functions: list_aliased[str] | None = None
+    room_paths: list_aliased[str] | None = Field(
         None,
         description="Assign by node reference (`room/eg/kueche`) instead of by name;\nwins over `rooms` when both are given. A reference names one of\ntwo rooms that share a name. Paths come from `GET /taxonomy`.\n",
     )
-    function_paths: list[str] | None = Field(None, description="As `room_paths`, for functions (`function/licht`).")
+    function_paths: list_aliased[str] | None = Field(
+        None, description="As `room_paths`, for functions (`function/licht`)."
+    )
 
 
 class PatchSysvarRequest(BaseModel):
@@ -3761,7 +3790,9 @@ class PatchSysvarRequest(BaseModel):
     unit: str | None = Field(None, description='Physical unit string (e.g. "°C", "%").')
     min: str | None = Field(None, description="Minimum value (as string, CCU convention).")
     max: str | None = Field(None, description="Maximum value (as string, CCU convention).")
-    value_list: list[str] | None = Field(None, description="Ordered list of enum labels for LIST/ENUM-type sysvars.")
+    value_list: list_aliased[str] | None = Field(
+        None, description="Ordered list of enum labels for LIST/ENUM-type sysvars."
+    )
     value_name_0: str | None = Field(
         None,
         description="New false-state label for a binary (LOGIC/ALARM) variable. An empty string leaves the label untouched.\n",
@@ -3901,7 +3932,7 @@ class Ccu(BaseModel):
         None,
         description="An approved pairing (POST /setup/pairing) whose token the central takes instead of api_token.",
     )
-    interfaces: list[str] = Field(..., min_length=1)
+    interfaces: list_aliased[str] = Field(..., min_length=1)
 
 
 class Mqtt(BaseModel):
@@ -3983,35 +4014,21 @@ class WiringSeam(BaseModel):
         ...,
         description="`per-central` for an observer replayed over every central, `ordered` for a once-only attachment whose position in the boot sequence matters.\n",
     )
-    before: list[str] | None = Field(
+    before: list_aliased[str] | None = Field(
         None, description="Boot marks this seam must be attached before. Only an `ordered` seam carries them.\n"
     )
-    after: list[str] | None = Field(None, description="Boot marks this seam must be attached after.")
+    after: list_aliased[str] | None = Field(None, description="Boot marks this seam must be attached after.")
     why: str = Field(..., description="What stops working when the seam is absent.")
-    violations: list[str] | None = Field(
+    violations: list_aliased[str] | None = Field(
         None,
         description="Ordering constraints that were already broken when the seam was attached. Empty is the normal case; a non-empty list is a wiring defect the daemon reports about itself — the collaborator IS wired, so nothing else about the daemon looks wrong.\n",
     )
 
 
-class Surface(BaseModel):
-    level: str = Field(
-        ...,
-        description='The specification level the surface is composed at (go-fabric surface.Report.Level), e.g. "1.6.1".',
-    )
-    level_origin: str = Field(
-        ..., description='"explicit", "profile <name>[, <name>…]" or "pin" (surface.Report.LevelOrigin).'
-    )
-    profiles: list[str] = Field(..., description="The selected controller profiles, sorted.")
-    extensions: list[str] = Field(
-        ..., description="The enabled ahead-of-matter.js register IDs without the retired ones, sorted."
-    )
-    assembled: bool = Field(..., description="The report reads the assembled topology (after the first assembly).")
-    withheld_count: int = Field(..., description="Elements the level policy withheld an endpoint for.")
-    warning_count: int = Field(..., description="Warn decisions: elements a policy keeps and flags (surface.Warn).")
-    changed_count: int = Field(
-        ..., description="Surface changes announced in this process (ConfigurationVersion raised)."
-    )
+class NodeState(_TolerantStrEnum):
+    disabled = "disabled"
+    pending = "pending"
+    running = "running"
 
 
 class NodeWarning(BaseModel):
@@ -4048,7 +4065,7 @@ class Fabric(BaseModel):
 
 
 class FabricList(BaseModel):
-    fabrics: list[Fabric]
+    fabrics: list_aliased[Fabric]
 
 
 class WindowRequest(BaseModel):
@@ -4083,7 +4100,7 @@ class Endpoint(BaseModel):
     source: dict[str, str] = Field(
         ..., description="Opaque identity of the host's source; `key` is the endpoint's stable key."
     )
-    clusters: list[Cluster]
+    clusters: list_aliased[Cluster]
 
 
 class Occupancy(BaseModel):
@@ -4125,8 +4142,8 @@ class MdnsService(BaseModel):
     instance_name: str
     host_name: str
     port: int
-    addresses: list[str]
-    subtypes: list[str]
+    addresses: list_aliased[str]
+    subtypes: list_aliased[str]
     txt: dict[str, str]
 
 
@@ -4145,9 +4162,9 @@ class CompatFinding(BaseModel):
 
 
 class Compatibility(BaseModel):
-    ecosystems: list[Ecosystem]
+    ecosystems: list_aliased[Ecosystem]
     endpoint_count: int
-    findings: list[CompatFinding]
+    findings: list_aliased[CompatFinding]
 
 
 class HealthSampleEvent(BaseModel):
@@ -4157,7 +4174,7 @@ class HealthSampleEvent(BaseModel):
 
 
 class NodesChangedEvent(BaseModel):
-    keys: list[str]
+    keys: list_aliased[str]
 
 
 class Column(BaseModel):
@@ -4178,7 +4195,7 @@ class FilterOption(BaseModel):
 class Filter(BaseModel):
     field: str
     label: str
-    options: list[FilterOption]
+    options: list_aliased[FilterOption]
     multi: bool | None = Field(
         None,
         description="Default false. Match by membership in the field's comma-separated list (values trimmed; an empty value never matches) instead of equality.",
@@ -4186,9 +4203,9 @@ class Filter(BaseModel):
 
 
 class ExposureSchema(BaseModel):
-    columns: list[Column]
+    columns: list_aliased[Column]
     groups: bool
-    filters: list[Filter]
+    filters: list_aliased[Filter]
 
 
 class Update(BaseModel):
@@ -4198,7 +4215,7 @@ class Update(BaseModel):
 
 
 class UpdateList(BaseModel):
-    items: list[Update]
+    items: list_aliased[Update]
 
 
 class Applied(BaseModel):
@@ -4244,11 +4261,11 @@ class SessionEvent(BaseModel):
 
 
 class ExposureEvent(BaseModel):
-    keys: list[str]
+    keys: list_aliased[str]
 
 
 class SurfaceChangedEvent(BaseModel):
-    endpoints: list[str] = Field(
+    endpoints: list_aliased[str] = Field(
         ...,
         description='The key of the endpoint whose served surface an assembly changed (go-fabric node.Observers.OnSurfaceChanged, one endpoint per event); "" is the root endpoint.',
     )
@@ -4259,7 +4276,43 @@ class AttributeChangedEvent(BaseModel):
     cluster_hex: str = Field(
         ..., description='The cluster id as `id_hex` elsewhere: "0x" and at least four uppercase hex digits.'
     )
-    attributes: list[str] = Field(..., description="The ids of the attributes that changed, ascending, in hex.")
+    attributes: list_aliased[str] = Field(..., description="The ids of the attributes that changed, ascending, in hex.")
+
+
+class SurfaceLevelOriginKind(_TolerantStrEnum):
+    pin = "pin"
+    explicit = "explicit"
+    profile = "profile"
+
+
+class SurfaceReasonCode(_TolerantStrEnum):
+    custom = "custom"
+    extension_not_enabled = "extension-not-enabled"
+    absent_at_level = "absent-at-level"
+    withheld = "withheld"
+    feature_set_invalid = "feature-set-invalid"
+    surface_change_signal = "surface-change-signal"
+    server_internal = "server-internal"
+    profile_remove = "profile-remove"
+    profile_warn = "profile-warn"
+    mandatory_at_pin = "mandatory-at-pin"
+
+
+class SurfaceReasonOverruled(_TolerantStrEnum):
+    custom = "custom"
+    extension_not_enabled = "extension-not-enabled"
+    absent_at_level = "absent-at-level"
+    withheld = "withheld"
+    feature_set_invalid = "feature-set-invalid"
+    surface_change_signal = "surface-change-signal"
+    server_internal = "server-internal"
+    profile_remove = "profile-remove"
+    profile_warn = "profile-warn"
+
+
+class SurfaceStateList(_TolerantStrEnum):
+    accepted = "accepted"
+    generated = "generated"
 
 
 class SurfaceDeviceType(BaseModel):
@@ -4268,11 +4321,11 @@ class SurfaceDeviceType(BaseModel):
 
 
 class SurfaceCluster(BaseModel):
-    accepted: list[str] = Field(..., description="AcceptedCommandList, sorted.")
-    attributes: list[str] = Field(..., description="AttributeList, sorted.")
-    events: list[str] = Field(..., description="The events served, sorted.")
+    accepted: list_aliased[str] = Field(..., description="AcceptedCommandList, sorted.")
+    attributes: list_aliased[str] = Field(..., description="AttributeList, sorted.")
+    events: list_aliased[str] = Field(..., description="The events served, sorted.")
     featureMap: str
-    generated: list[str] = Field(..., description="GeneratedCommandList, sorted.")
+    generated: list_aliased[str] = Field(..., description="GeneratedCommandList, sorted.")
     id: str
     revision: int = Field(..., description="ClusterRevision.")
 
@@ -4471,11 +4524,11 @@ class NodeEndpointsChangedPayload(BaseModel):
 class RSSIMatrixDevice(BaseModel):
     address: str
     name: str | None = Field(None, description="Display name when the device is in the model.")
-    partners: list[RSSIMatrixPartner]
+    partners: list_aliased[RSSIMatrixPartner]
 
 
 class ReceiverProposalResponse(BaseModel):
-    items: list[ReceiverProposal]
+    items: list_aliased[ReceiverProposal]
 
 
 class ConfigRepairOutcome(BaseModel):
@@ -4484,16 +4537,18 @@ class ConfigRepairOutcome(BaseModel):
         ...,
         description="clean — stored values already match the description, nothing written; repaired — a full valid MASTER was written; would_repair — dry run, a write would correct the listed values; foreign_parameters — the stored paramset carries entries the description does not know (listed in `foreign`); the rewrite of the valid parameters was still attempted, but no paramset write can remove the foreign entries; failed — a read or the write failed, see `error`.",
     )
-    corrections: list[ConfigRepairCorrection] | None = Field(
+    corrections: list_aliased[ConfigRepairCorrection] | None = Field(
         None, description="Values the rewrite replaces, with the stored and the corrected value."
     )
-    foreign: list[str] | None = Field(None, description="Stored parameter names the description does not carry.")
+    foreign: list_aliased[str] | None = Field(
+        None, description="Stored parameter names the description does not carry."
+    )
     error: str | None = None
     result: ParamsetWriteResult | None = None
 
 
 class ParamsetApplyTargetsResponse(BaseModel):
-    items: list[ParamsetApplyTarget]
+    items: list_aliased[ParamsetApplyTarget]
 
 
 class ParamsetApplyOutcome(BaseModel):
@@ -4518,7 +4573,7 @@ class UISchemaParameter(BaseModel):
     min: Any | None = Field(None, description="Lower bound, typed as the parameter is.")
     max: Any | None = Field(None, description="Upper bound, typed as the parameter is.")
     default: Any | None = Field(None, description="Default value, typed as the parameter is.")
-    value_list: list[UISchemaValueListEntry] | None = Field(None, description="Choices for an ENUM parameter.")
+    value_list: list_aliased[UISchemaValueListEntry] | None = Field(None, description="Choices for an ENUM parameter.")
     operations: UISchemaParameterOps
     flags: UISchemaParameterFlags
     control: str | None = Field(
@@ -4540,8 +4595,8 @@ class UISchemaParameter(BaseModel):
     hidden_by_default: bool | None = Field(None, description="Render collapsed unless the operator asks for it.")
     time_pair_id: str | None = Field(None, description="Pairs a base/factor duration parameter with its partner.")
     time_selector_type: str | None = None
-    time_presets: list[UISchemaTimePreset] | None = None
-    presets: list[UISchemaPreset] | None = None
+    time_presets: list_aliased[UISchemaTimePreset] | None = None
+    presets: list_aliased[UISchemaPreset] | None = None
     allow_custom_value: bool | None = Field(None, description="Whether a value outside `presets` may be entered.")
     subset_group_id: str | None = Field(
         None, description="Id of the `subset_groups` entry this parameter is a member of."
@@ -4551,11 +4606,11 @@ class UISchemaParameter(BaseModel):
 class UISchemaSubsetGroup(BaseModel):
     id: str
     label: str
-    member_params: list[str]
+    member_params: list_aliased[str]
     current_option_id: int | None = Field(
         None, description="Option the members currently match. Null when the current values\nmatch no option.\n"
     )
-    options: list[UISchemaSubsetOpt]
+    options: list_aliased[UISchemaSubsetOpt]
 
 
 class Info(BaseModel):
@@ -4589,7 +4644,7 @@ class Info(BaseModel):
         description="Canonical digest of the contract assets (openapi.yaml,\nwsapi.json, schemas/enums.json, schemas/types.json) this\nbinary was built from, e.g. `sha256:ab12…`. Generated\nclient type packages carry the same value; a client\ncompares the two at connect time to verify its types\nmatch the daemon build exactly. Equality means exact\ncontract identity; inequality means the types were\ngenerated from a different build (not necessarily an\nincompatible one — use `api_version` for compatibility\nreasoning).\n",
         examples=["sha256:0c63c1e3a9f0b14d2e5b7a86c14d9b21f0aa3340be71f5c6d8e92041ab57cd10"],
     )
-    capabilities: list[str] = Field(
+    capabilities: list_aliased[str] = Field(
         ...,
         description="Runtime feature set. Always-on entries:\n`rest.v1`, `ws.broadcasts.v1`, `errors.problem_details.v1`,\n`projection.v1` (`GET /devices/{addr}/projection` answers how\na device stands on the north-bound planes),\n`central.features.v1` (each central reports what it offers in\n`features` on `GET /system/ccu`, and an operation a central\ndoes not offer answers the `feature_unavailable` problem),\n`south.openccu_lite.v1` (a central can be an openccu-lite\nsystem: `system_type: openccu-lite`), `cdp.bounded_on.v1`\n(every custom-data-point switch-on that can be bounded takes\nthe duration in the same command as `seconds`: switch\n`turn_on_for`, valve `open`, light `turn_on` and `set_level`),\n`cdp.transition.v1` (every transition is taken in seconds as\n`transition`: a light whose capabilities report `transition`\non `turn_on` and `set_level`, the switch-off included — one\nthat reports false refuses it — and the sound player's\n`turn_on`).\nConditional entries surface only when configured:\n`mqtt.discovery.v1`, `mqtt.raw.v1`, `matter.bridge.v1`,\n`auth.oidc.v1`, `auth.ccu.v1`, `auth.basic.v1`,\n`auth.bearer.v1`, `auth.pairing.v1`, `auth.occulite_token.v1`,\n`auth.occulite_sso.v1`, `auth.ha_ingress.v1`,\n`webhook.inbound.v1`,\n`admin.persistence.v1`, `measurements.v1`,\n`mcp.v1`, `mcp.write.v1`, `system.restart.supervised.v1`,\n`addon_self_update`, `alarm.v1` (the `/alarm` surface is\nmounted — absent, the alarm subsystem is off and every\n`/alarm` route answers 404).\n\nThe `auth.*` tokens are the login paths this daemon accepts:\n`auth.basic.v1` (HTTP Basic with a daemon user),\n`auth.bearer.v1` (a daemon API token as `Authorization:\nBearer`), `auth.pairing.v1` (`POST /pairing` mints such a\ntoken after an administrator confirms), `auth.oidc.v1`,\n`auth.ccu.v1` (a CCU account, delegated),\n`auth.occulite_token.v1` (an openccu-lite box API token that\nthe box's gate accepted in front of `deployment.ingress_path`),\n`auth.occulite_sso.v1` (a box-shell session through the same\ngate) and `auth.ha_ingress.v1` (Home Assistant Ingress\nrequests from the Supervisor). A client offers a person only\nthe paths listed here.\n\n`mcp.write.v1` implies `mcp.v1`; `addon_self_update` predates\nthe `<area>.<feature>.v<n>` convention and keeps its spelling\nbecause renaming a token a client already matches on is a\nbreaking change.\n\nA token means the daemon is CONFIGURED for that capability,\nnot that the subsystem is working at this instant. It answers\n\"may I use this path at all\", which is what a client needs to\nbuild its feature set; a broker that is briefly unreachable is\nnot a missing capability, and a token that came and went with\nconnectivity would force every client to re-derive its\nsurface on each poll. For what is running right now, read\n`/health`, whose components report liveness.\n\nOpen-ended on purpose: the daemon may advertise additional\ncapabilities (e.g. `system.restart.supervised.v1`, `mcp.v1`)\nas features are added. Clients MUST treat this as a forward-\ncompatible string set and ignore values they do not recognise\n— never reject an `Info` payload because of an unknown entry.\n",
     )
@@ -4602,13 +4657,13 @@ class GroupEntry(BaseModel):
     forbid_single_operation: bool = Field(..., description='The "operate only via group" flag.')
     type_id: str = Field(..., description="Group-type key.")
     type_label: str | None = Field(None, description="CCU-provided type label (may be a translation key).")
-    members: list[GroupMemberEntry]
+    members: list_aliased[GroupMemberEntry]
 
 
 class TaxonomyEnum(BaseModel):
     id: str = Field(..., description="The enum id, for example `room` or `function`.")
     names: dict[str, str] | None = Field(None, description="The enum's display name per language tag.")
-    nodes: list[TaxonomyNode]
+    nodes: list_aliased[TaxonomyNode]
 
 
 class DeviceSummary(BaseModel):
@@ -4651,9 +4706,11 @@ class DeviceSummary(BaseModel):
         None,
         description="Daemon-derived firmware-update verdict collapsing the raw CCU\nfirmware phase and update_available signal, so a client renders\nthe update entity without carrying the phase-classification sets.\nOmitted when the device reports no firmware information.\n",
     )
-    rooms: list[str] | None = None
-    functions: list[str] | None = Field(None, description='Resolved "Gewerke" (function) labels for the device.')
-    taxonomy: list[TaxonomyAssignment] | None = Field(
+    rooms: list_aliased[str] | None = None
+    functions: list_aliased[str] | None = Field(
+        None, description='Resolved "Gewerke" (function) labels for the device.'
+    )
+    taxonomy: list_aliased[TaxonomyAssignment] | None = Field(
         None,
         description="Every taxonomy node the device or one of its channels is\ndirectly assigned to, in every enum (rooms, functions and\nwhatever else the system defines), with the node's path.\n`rooms` and `functions` keep carrying the names; this adds\nwhat names cannot say when two nodes share one or nodes nest.\nOmitted when the device has no assignment.\n",
     )
@@ -4687,7 +4744,7 @@ class DeviceSummary(BaseModel):
 
 
 class DeviceList(BaseModel):
-    items: list[DeviceSummary]
+    items: list_aliased[DeviceSummary]
     page: int
     per_page: int
     total: int
@@ -4703,7 +4760,7 @@ class ProjectionPlane(BaseModel):
         None,
         description="Set when `state` is `inactive`: `plane_disabled`, or on\n`measurements` `central_excluded` when forwarding runs but\nnot for the device's central, or on `ha_discovery` and\n`mqtt_raw` `central_not_ready` while the device's central is\nstill coming up.\n",
     )
-    entries: list[ProjectionEntry]
+    entries: list_aliased[ProjectionEntry]
 
 
 class ChannelSummary(BaseModel):
@@ -4720,7 +4777,7 @@ class ChannelSummary(BaseModel):
         description="Localised, human-readable channel-type label resolved through\nthe OCCU channel_types table. Empty when no translation exists;\nconsumers fall back to the raw `type`.\n",
     )
     paramset_key: str
-    paramset_keys: list[str] | None = Field(
+    paramset_keys: list_aliased[str] | None = Field(
         None,
         description='Paramsets this channel actually exposes — "VALUES" when it has\nvalue data points and "MASTER" when it has master (config) data\npoints. The config-panel / HA drop-in uses this to offer the\nright paramset tabs.\n',
     )
@@ -4749,15 +4806,15 @@ class ChannelSummary(BaseModel):
         None,
         description="The channel's single resolved room with the group-master\nfallback applied. Empty when no unique room can be\nresolved. External clients use it as the suggested zone of\nthe channel group's sub-device.\n",
     )
-    rooms: list[str] | None = Field(
+    rooms: list_aliased[str] | None = Field(
         None,
         description="The channel's full room-assignment set. Unlike `room` it is\nnot collapsed to the unique case, so assignment editors can\nround-trip it. Omitted when the channel carries no room\nassignment.\n",
     )
-    functions: list[str] | None = Field(
+    functions: list_aliased[str] | None = Field(
         None,
         description='The channel\'s resolved "Gewerke" (function) labels — the\nchannel-level twin of `DeviceSummary.functions`. Lets clients\nmap functions at channel granularity instead of folding them\nup to the device. Omitted when the channel carries no function\nassignment.\n',
     )
-    taxonomy: list[TaxonomyAssignment] | None = Field(
+    taxonomy: list_aliased[TaxonomyAssignment] | None = Field(
         None,
         description="The taxonomy nodes the channel is directly assigned to, in\nevery enum, with their paths. Omitted when there are none.\n",
     )
@@ -4773,38 +4830,40 @@ class ChannelSummary(BaseModel):
         None,
         description="Operator per-channel override (G12): when true control writes to\nthe channel's VALUES paramset are rejected (423). Reads and\nMASTER/config edits are unaffected. Omitted when false.\n",
     )
-    event_groups: list[EventGroupSummary] | None = Field(
+    event_groups: list_aliased[EventGroupSummary] | None = Field(
         None,
         description="The channel's device-trigger event groups — the same objects\n`GET /devices/{addr}/channels/{no}/event-groups` serves, carried\ninline so a client builds its event entities from the one\nbootstrap call instead of a round trip per channel.\n\nEach group carries its own `unique_id`, `kind`, `event_types` and\nmember `parameters`, so a consumer never has to classify CCU\nparameter names or recompute a routing key for itself — doing so\nis what caps a consumer at the event kinds its author knew about.\n\nOmitted when the channel exposes no event sources, which is the\ncommon case; only trigger-capable channels grow the payload.\n",
     )
-    link_source_roles: list[str] | None = Field(
+    link_source_roles: list_aliased[str] | None = Field(
         None,
         description='Raw CCU `LINK_SOURCE_ROLES` tokens — what this channel can act\nas the source (sender) of in a direct link. Omitted when the\nchannel cannot take part in a direct link on that side, so a\nconsumer answers "sender / receiver / both" per channel without\nfetching the link surface.\n',
     )
-    link_target_roles: list[str] | None = Field(
+    link_target_roles: list_aliased[str] | None = Field(
         None,
         description="Raw CCU `LINK_TARGET_ROLES` tokens — what this channel can act\nas the target (receiver) of in a direct link. Omitted when the\nchannel cannot take part in a direct link on that side.\n",
     )
 
 
 class Channel(ChannelSummary):
-    data_points: list[DataPointSummary] | None = Field(None, description="Present only with `?include=data_points`.\n")
+    data_points: list_aliased[DataPointSummary] | None = Field(
+        None, description="Present only with `?include=data_points`.\n"
+    )
 
 
 class DeviceChannel(BaseModel):
     device_address: str
-    channels: list[Channel]
+    channels: list_aliased[Channel]
 
 
 class Snapshot(BaseModel):
     generated_at: AwareDatetime
-    devices: list[DeviceSummary]
-    programs: list[ProgramSummary] | None = None
-    sysvars: list[SysvarSummary] | None = None
-    rooms: list[Room] | None = None
-    functions: list[Function] | None = None
-    interfaces: list[InterfaceState] | None = None
-    device_channels: list[DeviceChannel] | None = Field(
+    devices: list_aliased[DeviceSummary]
+    programs: list_aliased[ProgramSummary] | None = None
+    sysvars: list_aliased[SysvarSummary] | None = None
+    rooms: list_aliased[Room] | None = None
+    functions: list_aliased[Function] | None = None
+    interfaces: list_aliased[InterfaceState] | None = None
+    device_channels: list_aliased[DeviceChannel] | None = Field(
         None,
         description="Present only when the request set `?include=channels` (or\n`data_points`). Nests each device's channels — and, with\n`data_points`, their data points — keyed by device address.\nParallel to `devices`, which stays unchanged.\n",
     )
@@ -4816,7 +4875,7 @@ class UnIgnoreCandidateModel(BaseModel):
         None,
         description='Pattern covering every channel of the model ("LOW_BAT:VALUES@HmIP-eTRV-2:all"). Absent for MASTER.',
     )
-    channels: list[UnIgnoreCandidateChannel]
+    channels: list_aliased[UnIgnoreCandidateChannel]
     device_count: int
 
 
@@ -4828,8 +4887,8 @@ class AlarmReadinessChangedPayload(BaseModel):
 class SecurityClassChangedPayload(BaseModel):
     class_: Class1 = Field(..., alias="class")
     active: bool
-    sources: list[AlarmSource] | None = None
-    centrals: list[str] | None = Field(None, description="The centrals contributing active sources.")
+    sources: list_aliased[AlarmSource] | None = None
+    centrals: list_aliased[str] | None = Field(None, description="The centrals contributing active sources.")
     since: AwareDatetime | None = Field(
         None,
         description="When the class entered its current state. Omitted while the\nclass is inactive with no recorded transition.\n",
@@ -4844,8 +4903,8 @@ class SecurityZoneChangedPayload(BaseModel):
     zone_name: str | None = None
     state: str
     mode: str | None = None
-    sources: list[AlarmSource] | None = None
-    by_class: dict[str, list[str]] | None = Field(
+    sources: list_aliased[AlarmSource] | None = None
+    by_class: dict[str, list_aliased[str]] | None = Field(
         None,
         description="Active source names grouped per class — the per-zone and\nper-class axis in one object rather than a zone-by-class\nmatrix of entities.\n",
     )
@@ -4882,7 +4941,7 @@ class SecurityNotificationPayload(BaseModel):
         description="Catalogue key of the message, so a consumer can re-render in\nits own locale instead of translating prose.\n",
     )
     args: dict[str, str] | None = None
-    sources: list[AlarmSource] | None = None
+    sources: list_aliased[AlarmSource] | None = None
     zone_id: str | None = None
     zone_slug: str | None = None
     zone_name: str | None = None
@@ -4903,9 +4962,9 @@ class HubDataPoints(BaseModel):
     inbox: HubCountDataPoint
     update: HubUpdateDataPoint
     daemon_connection: HubDaemonConnectionDataPoint
-    metrics: list[HubMetricDataPoint] | None = None
-    connectivity: list[HubConnectivityDataPoint] | None = None
-    install_mode: list[HubInstallModeDataPoint] | None = None
+    metrics: list_aliased[HubMetricDataPoint] | None = None
+    connectivity: list_aliased[HubConnectivityDataPoint] | None = None
+    install_mode: list_aliased[HubInstallModeDataPoint] | None = None
 
 
 class EditorComponentManifest(BaseModel):
@@ -4915,7 +4974,7 @@ class EditorComponentManifest(BaseModel):
         examples=["/app/component/editor-3f9a.js"],
     )
     hash: str = Field(..., description="Hex SHA-256 of the module's bytes.")
-    routes: list[EditorRoute] = Field(
+    routes: list_aliased[EditorRoute] = Field(
         ...,
         description="The calls the editor makes. A relay forwards a call only when one\nentry covers it: the method matches and the prefix covers the\npath below /api/v1.\n",
     )
@@ -4925,7 +4984,7 @@ class LiteProbeInfo(BaseModel):
     implementation: str | None = None
     api_majors: dict[str, int] | None = None
     pairing_available: bool
-    interfaces: list[str] | None = Field(
+    interfaces: list_aliased[str] | None = Field(
         None,
         description="The interfaces the box offers (`BidCos-RF`, `HmIP-RF`, …),\nsorted, as it names them without a credential. A client\nproposes exactly these when the box is added. Absent on a box\nthat does not name them — the client then keeps its own\ndefault; an empty list says the box offers none.\n",
     )
@@ -4997,7 +5056,7 @@ class CentralRow(BaseModel):
     primary_interface: str | None = Field(
         None, description="Pins the primary interface for health aggregation. Empty uses the HmIP-RF heuristic."
     )
-    interfaces: list[InterfaceSpec] = Field(..., description="At least one interface must be listed.")
+    interfaces: list_aliased[InterfaceSpec] = Field(..., description="At least one interface must be listed.")
     ports: dict[str, int] | None = Field(
         None, description="Per-interface port overrides; keys are interface name strings."
     )
@@ -5021,7 +5080,7 @@ class ScheduleDeviceSummary(BaseModel):
 
 
 class ScheduleWriteResult(BaseModel):
-    corrections: list[ScheduleTimeCorrection] | None = None
+    corrections: list_aliased[ScheduleTimeCorrection] | None = None
 
 
 class WeekProfileResponse(BaseModel):
@@ -5035,7 +5094,7 @@ class WeekProfileResponse(BaseModel):
     max_temp: float
     profile_count: int
     current_profile: str | None = None
-    available_profiles: list[str] | None = None
+    available_profiles: list_aliased[str] | None = None
     schedule_enabled: dict[str, bool] | None = None
     available_target_channels: dict[str, TargetChannelSummary] | None = Field(
         None,
@@ -5048,7 +5107,7 @@ class CentralLinksStatus(BaseModel):
     supported: bool
     reason: str | None = None
     eligible_channels: int | None = None
-    channels: list[CentralLinksChannelStatus] | None = Field(
+    channels: list_aliased[CentralLinksChannelStatus] | None = Field(
         None,
         description="Per-channel suitability for central click-event routing. One\nentry per eligible (press-event) channel, letting clients\noffer a per-channel toggle alongside the device-wide one.\n",
     )
@@ -5065,7 +5124,7 @@ class CentralLinksStatus(BaseModel):
 class FunctionEntry(BaseModel):
     name: str
     device_count: int
-    refs: list[NodeRef] | None = Field(
+    refs: list_aliased[NodeRef] | None = Field(
         None,
         description='The taxonomy nodes carrying this name, per central. Two nodes\nof one name (a "Küche" on two floors) are one entry with two\nrefs; omitted when no device carries a node reference.\n',
     )
@@ -5103,7 +5162,7 @@ class Area(BaseModel):
     id: str = Field(..., description="Server-generated on create; ignored in the create body.")
     name: str
     position: int | None = Field(None, description="Manual sort order (ascending), ties by name.")
-    rooms: list[AreaRoomRef] | None = Field(
+    rooms: list_aliased[AreaRoomRef] | None = Field(
         None, description="Assigned rooms; read-only here (replace via PUT /areas/{id}/rooms)."
     )
 
@@ -5115,9 +5174,9 @@ class SecurityClassState(BaseModel):
         ...,
         description="What this class contributes to the folded severity right now — not what its name implies. Colour the class from this, never from `active`: a low battery must not look like a fire. `intrusion` is arm-aware, so an active source whose zone is disarmed grades `info` rather than `alarm`; `warning` means the arm state behind at least one active source could not be resolved. `ok` while inactive.\n",
     )
-    sources: list[AlarmSource] | None = None
+    sources: list_aliased[AlarmSource] | None = None
     known: int = Field(..., description="Sources of this class the index knows, active or not.")
-    centrals: list[str] | None = None
+    centrals: list_aliased[str] | None = None
     since: AwareDatetime | None = None
 
 
@@ -5130,8 +5189,8 @@ class SecurityZoneState(BaseModel):
     name: str
     state: str
     mode: str
-    sources: list[AlarmSource] | None = None
-    by_class: dict[str, list[str]] | None = Field(
+    sources: list_aliased[AlarmSource] | None = None
+    by_class: dict[str, list_aliased[str]] | None = Field(
         None,
         description='Active source names grouped per class — the "per zone and per type" axis in one object rather than a zone-by-class matrix of entities.\n',
     )
@@ -5161,7 +5220,7 @@ class SecurityNotification(BaseModel):
         description="Catalogue key of the message, so a consumer can re-render in its own locale instead of translating prose.\n",
     )
     args: dict[str, str] | None = None
-    sources: list[AlarmSource] | None = None
+    sources: list_aliased[AlarmSource] | None = None
     zone_id: str | None = None
     zone_slug: str | None = None
     zone_name: str | None = None
@@ -5172,7 +5231,7 @@ class SecurityNotification(BaseModel):
 
 
 class ListSchedulesResponse(BaseModel):
-    items: list[ScheduleDeviceSummary]
+    items: list_aliased[ScheduleDeviceSummary]
 
 
 class Pairing(BaseModel):
@@ -5202,8 +5261,10 @@ class StructuralEndpoint(BaseModel):
         None, description="The endpoint whose parts list names this one; absent for the root and top-level endpoints."
     )
     name: str = Field(..., description="The endpoint's node label; its first device type's name without one.")
-    device_types: list[EndpointDeviceType] = Field(..., description="The Descriptor's DeviceTypeList in its order.")
-    parts: list[int] = Field(
+    device_types: list_aliased[EndpointDeviceType] = Field(
+        ..., description="The Descriptor's DeviceTypeList in its order."
+    )
+    parts: list_aliased[int] = Field(
         ...,
         description="The endpoint numbers of its direct children — the endpoints whose parent it is, not every descendant its PartsList names.",
     )
@@ -5237,7 +5298,7 @@ class Session(BaseModel):
 
 
 class SessionList(BaseModel):
-    sessions: list[Session]
+    sessions: list_aliased[Session]
     occupancy: Occupancy
     parameters: SessionParameters | None = None
 
@@ -5251,7 +5312,7 @@ class TopologyNode(BaseModel):
     label: str
     state: NodeTopologyNodeState
     ref: TopologyRef | None = None
-    details: list[TopologyDetail]
+    details: list_aliased[TopologyDetail]
     endpoint: int | None = Field(None, description="aggregator, device, part: the endpoint number.")
     fabric_index: int | None = Field(None, description="fabric, session: the fabric index; 0 for a PASE session.")
     session_id: int | None = Field(None, description="session: the local session id.")
@@ -5286,8 +5347,8 @@ class MdnsFinding(BaseModel):
 
 class Mdns(BaseModel):
     advertising: bool
-    services: list[MdnsService]
-    findings: list[MdnsFinding]
+    services: list_aliased[MdnsService]
+    findings: list_aliased[MdnsFinding]
 
 
 class DiagnosticEvent(BaseModel):
@@ -5317,14 +5378,14 @@ class NodeConfig(BaseModel):
 
 
 class DiagnosticEventList(BaseModel):
-    events: list[DiagnosticEvent]
+    events: list_aliased[DiagnosticEvent]
 
 
 class Verdict1(BaseModel):
     state: NodeVerdictState
     device_type: int
     device_type_name: str
-    clusters: list[int]
+    clusters: list_aliased[int]
     reason: str
 
 
@@ -5333,7 +5394,7 @@ class Item(BaseModel):
     name: str
     group: str
     fields: dict[str, str]
-    lists: dict[str, list[str]] | None = Field(
+    lists: dict[str, list_aliased[str]] | None = Field(
         None,
         description="Optional. The values of list-valued (multi) fields, by field key: one entry per value, no separator semantics, so a value may contain a comma. Wins over the comma-separated fields entry of the same key.",
     )
@@ -5343,12 +5404,41 @@ class Item(BaseModel):
 
 
 class ItemList(BaseModel):
-    items: list[Item]
+    items: list_aliased[Item]
+
+
+class SurfaceLevelOrigin(BaseModel):
+    kind: SurfaceLevelOriginKind
+    profiles: list_aliased[str] | None = Field(
+        None, description='The selected profiles that set the level, sorted; present only for the kind "profile".'
+    )
+
+
+class SurfaceReason(BaseModel):
+    code: SurfaceReasonCode | None = None
+    detail: str | None = Field(
+        None,
+        description='What the code names: a host policy\'s own text ("custom"), the register row ("extension-not-enabled"), the level ("absent-at-level", "withheld"), "<profile>: <reason> (<source>)" ("profile-remove"), the matching rules ("profile-warn"), the overruled reason\'s detail ("mandatory-at-pin").',
+    )
+    overruled: SurfaceReasonOverruled | None = None
+
+
+class SurfaceState(BaseModel):
+    present: bool = Field(..., description="The element is there; false on the side where it is new or gone.")
+    revisions: list_aliased[int] | None = Field(
+        None,
+        description="A device type's entries' revisions in DeviceTypeList order, or a cluster's ClusterRevision; absent otherwise.",
+    )
+    positions: list_aliased[int] | None = Field(
+        None,
+        description="The positions in DeviceTypeList of a device type's entries when only their order moved; absent otherwise.",
+    )
+    list: SurfaceStateList | None = None
 
 
 class SurfaceEndpoint(BaseModel):
-    clusters: list[SurfaceCluster] = Field(..., description="The server clusters, by id.")
-    deviceTypes: list[SurfaceDeviceType] = Field(..., description="The device types in the Descriptor's order.")
+    clusters: list_aliased[SurfaceCluster] = Field(..., description="The server clusters, by id.")
+    deviceTypes: list_aliased[SurfaceDeviceType] = Field(..., description="The device types in the Descriptor's order.")
     key: str = Field(
         ...,
         description='The endpoint\'s rendered stable key; "" for the root, "aggregator" for the Aggregator, "@<number>" for an endpoint without a key.',
@@ -5381,17 +5471,14 @@ class SurfaceDecision(BaseModel):
     mandatory: bool
     origin: NodeSurfaceElementOrigin
     policy: str = Field(..., description='The policy\'s name: "level", "reference", "profile:<name>" or a host\'s own.')
-    reason: str = Field(..., description="Empty for a silent keep.")
+    reason: SurfaceReason
     reference: str
     verdict: NodeSurfaceVerdict
 
 
 class SurfaceElementChange(BaseModel):
-    after: str = Field(
-        ...,
-        description='The element\'s state after ("revision 6", "set", "served", "accepted", "generated"); "" when it is gone.',
-    )
-    before: str = Field(..., description='The state before; "" when it is new.')
+    after: SurfaceState
+    before: SurfaceState
     cluster: str
     endpoint: str
     id: str
@@ -5400,8 +5487,8 @@ class SurfaceElementChange(BaseModel):
 
 class ConformanceVerdict(BaseModel):
     status: NodeConformanceStatus
-    violations: list[ConformanceViolation]
-    unjudged: list[ClusterElement] = Field(
+    violations: list_aliased[ConformanceViolation]
+    unjudged: list_aliased[ClusterElement] = Field(
         ..., description="The server clusters the ServerList names whose inside was not judged."
     )
 
@@ -5412,12 +5499,12 @@ class ClusterDetail(BaseModel):
     name: str | None = Field(None, description="The cluster's name; absent for one no definition names.")
     revision: int
     feature_map_hex: str
-    features: list[ClusterFeature] = Field(..., description="The features the feature map sets, in bit order.")
+    features: list_aliased[ClusterFeature] = Field(..., description="The features the feature map sets, in bit order.")
     data_version: int | None = Field(None, description="The cluster's DataVersion; absent while unknown.")
-    attributes: list[ClusterAttribute] = Field(..., description="The AttributeList in id order.")
-    accepted: list[ClusterElement] = Field(..., description="The AcceptedCommandList.")
-    generated: list[ClusterElement] = Field(..., description="The GeneratedCommandList.")
-    events: list[ClusterElement] = Field(..., description="The EventList where the peer reports one.")
+    attributes: list_aliased[ClusterAttribute] = Field(..., description="The AttributeList in id order.")
+    accepted: list_aliased[ClusterElement] = Field(..., description="The AcceptedCommandList.")
+    generated: list_aliased[ClusterElement] = Field(..., description="The GeneratedCommandList.")
+    events: list_aliased[ClusterElement] = Field(..., description="The EventList where the peer reports one.")
 
 
 class EventRecord(BaseModel):
@@ -5442,43 +5529,43 @@ class EventRecord(BaseModel):
 
 
 class EventRecordList(BaseModel):
-    events: list[EventRecord] = Field(..., description="Oldest first.")
+    events: list_aliased[EventRecord] = Field(..., description="Oldest first.")
 
 
 class RSSIMatrixCentral(BaseModel):
     central: str
     interface_id: str
     error: str | None = Field(None, description="Set when this central's matrix read failed.")
-    interfaces: list[RSSIMatrixInterface] | None = Field(
+    interfaces: list_aliased[RSSIMatrixInterface] | None = Field(
         None, description="The central's RF interfaces (matrix partners that are gateways)."
     )
-    devices: list[RSSIMatrixDevice]
+    devices: list_aliased[RSSIMatrixDevice]
 
 
 class ConfigRepairResponse(BaseModel):
-    items: list[ConfigRepairOutcome]
+    items: list_aliased[ConfigRepairOutcome]
 
 
 class ParamsetApplyResponse(BaseModel):
-    items: list[ParamsetApplyOutcome]
+    items: list_aliased[ParamsetApplyOutcome]
 
 
 class UISchema(BaseModel):
     channel: UISchemaChannel
-    groups: list[UISchemaGroup] | None = Field(
+    groups: list_aliased[UISchemaGroup] | None = Field(
         None, description="Named parameter groupings the form renders as sections."
     )
-    parameter_order: list[str] | None = Field(
+    parameter_order: list_aliased[str] | None = Field(
         None,
         description="Parameter names in the order the form should render them.\nAbsent when the natural order applies.\n",
     )
-    parameters: list[UISchemaParameter]
-    visibility: list[UISchemaVisibility] | None = Field(
+    parameters: list_aliased[UISchemaParameter]
+    visibility: list_aliased[UISchemaVisibility] | None = Field(
         None, description="Conditional show/hide rules driven by another parameter's value."
     )
-    cross_validations: list[UISchemaCrossValidation] | None = None
+    cross_validations: list_aliased[UISchemaCrossValidation] | None = None
     profile: UISchemaProfile | None = None
-    subset_groups: list[UISchemaSubsetGroup] | None = Field(
+    subset_groups: list_aliased[UISchemaSubsetGroup] | None = Field(
         None,
         description='Easymode "scene"-style multi-parameter choices — picking one\noption patches every member parameter at once.\n',
     )
@@ -5493,7 +5580,7 @@ class UISchema(BaseModel):
 
 class GroupCentralEntry(BaseModel):
     central: str = Field(..., description="Daemon-local central name the groups belong to.")
-    groups: list[GroupEntry]
+    groups: list_aliased[GroupEntry]
 
 
 class TaxonomyCentral(BaseModel):
@@ -5503,19 +5590,19 @@ class TaxonomyCentral(BaseModel):
         ..., description="Whether nodes can be created, renamed and deleted (feature `taxonomy.edit`)."
     )
     tree: bool = Field(..., description="Whether nodes can nest (feature `taxonomy.tree`); a CCU's enums are flat.")
-    enums: list[TaxonomyEnum]
+    enums: list_aliased[TaxonomyEnum]
 
 
 class DeviceProjection(BaseModel):
     address: str
     central: str
-    planes: list[ProjectionPlane]
+    planes: list_aliased[ProjectionPlane]
 
 
 class DeviceDetail(DeviceSummary):
     firmware: DeviceFirmware
     availability: DeviceAvailability
-    channels: list[ChannelSummary]
+    channels: list_aliased[ChannelSummary]
 
 
 class UnIgnoreCandidateGroup(BaseModel):
@@ -5527,14 +5614,14 @@ class UnIgnoreCandidateGroup(BaseModel):
         None,
         description='Concrete rule text behind `reason` — the matched name prefix or suffix, e.g. "STATUS_FLAG_" or "_STATUS" — so a badge can name the rule rather than its category. Absent for reasons whose rule is a membership list rather than a pattern.',
     )
-    reasons: list[UnIgnoreReason] = Field(
+    reasons: list_aliased[UnIgnoreReason] = Field(
         ..., description="Every rule that matched anywhere in the fleet, in precedence order."
     )
     simple_pattern: str | None = Field(
         None,
         description="Pattern that re-enables the parameter on every device and channel. Absent for MASTER, which has no short pattern form.",
     )
-    models: list[UnIgnoreCandidateModel]
+    models: list_aliased[UnIgnoreCandidateModel]
     device_count: int = Field(..., description="distinct devices carrying the parameter")
     channel_count: int = Field(..., description="distinct (model, channel) pairs")
 
@@ -5553,12 +5640,12 @@ class CentralProbeResult(BaseModel):
 
 class SecuritySnapshot(BaseModel):
     severity: Severity1 = Field(..., description="The folded overall state.")
-    classes: list[SecurityClassState] = Field(
+    classes: list_aliased[SecurityClassState] = Field(
         ...,
         description="One entry per class the installation has sources for, in escalation order. A class without sources is absent, not inactive.\n",
     )
-    zones: list[SecurityZoneState] | None = Field(None, description="Empty when the alarm engine is disabled.")
-    faults: list[SecurityFault] | None = None
+    zones: list_aliased[SecurityZoneState] | None = Field(None, description="Empty when the alarm engine is disabled.")
+    faults: list_aliased[SecurityFault] | None = None
     engine_healthy: bool = Field(
         ..., description="The alarm engine's verdict about itself, distinct from a transport outage.\n"
     )
@@ -5571,11 +5658,41 @@ class SecuritySnapshot(BaseModel):
 
 
 class ListGroupsResponse(BaseModel):
-    entries: list[GroupCentralEntry]
+    entries: list_aliased[GroupCentralEntry]
+
+
+class Surface(BaseModel):
+    level: str = Field(
+        ...,
+        description='The specification level the surface is composed at (go-fabric surface.Report.Level), e.g. "1.6.1".',
+    )
+    level_origin: SurfaceLevelOrigin
+    profiles: list_aliased[str] = Field(..., description="The selected controller profiles, sorted.")
+    extensions: list_aliased[str] = Field(
+        ..., description="The enabled ahead-of-matter.js register IDs without the retired ones, sorted."
+    )
+    assembled: bool = Field(..., description="The report reads the assembled topology (after the first assembly).")
+    withheld_count: int = Field(..., description="Elements the level policy withheld an endpoint for.")
+    warning_count: int = Field(..., description="Warn decisions: elements a policy keeps and flags (surface.Warn).")
+    changed_count: int = Field(
+        ..., description="Surface changes announced in this process (ConfigurationVersion raised)."
+    )
 
 
 class Status5(BaseModel):
-    enabled: bool
+    enabled: bool = Field(
+        ...,
+        description="Whether the node family is served for the node: false without a node (`state` disabled), true while it is pending or running.",
+    )
+    state: NodeState | None = None
+    pending_reason: str | None = Field(
+        None,
+        description="Why the node is pending, in the host's language (0.23.0, the pending `NodeSwitch`'s reason); absent unless `state` is pending, and when the host names no reason.",
+    )
+    pending_since: AwareDatetime | None = Field(
+        None,
+        description="Since when the node is pending, as the host counts it (0.23.0); present exactly when `state` is pending.",
+    )
     listening: bool
     listen_addr: str | None = None
     healthy: bool | None = Field(None, description="Absent when the node runs no health probe.")
@@ -5630,15 +5747,15 @@ class Status5(BaseModel):
         None,
         description="Whether the host wires an erase of this node (0.7.0, `Options.Erase` or `NodeEntry.Erase`): `POST /node/maintenance/erase` is served. Absent without one.",
     )
-    warnings: list[NodeWarning] | None = Field(
+    warnings: list_aliased[NodeWarning] | None = Field(
         None,
         description="The host's findings about its own configuration; absent when the host reports none (no Options.Warnings), empty when it finds nothing.",
     )
-    host_secrets: list[HostSecret] | None = Field(
+    host_secrets: list_aliased[HostSecret] | None = Field(
         None,
         description="Values of the host an administrator needs and nobody else may read (0.17.0, Options.HostSecrets), e.g. an API token the host created or a URL that carries it. Only in the answer to a request with admin rights in host mode (`Options.Admin` set) or (0.18.0) with the host's admin secret, as the onboarding codes; absent in token mode with a drawn token, where this route hands the token to every reader, and for any other request and when the host reports none (no Options.HostSecrets), empty when it has none to show. Never logged. Host-wide: every node's status carries the same list.",
     )
-    counters: list[Counter] | None = Field(
+    counters: list_aliased[Counter] | None = Field(
         None,
         description="The host's own counters a scraper reads beside the health (0.8.0), e.g. `discards`, commands the host answered with success and acted on nothing; absent when the host reports none (no Options.Counters), empty when it has none to report. Host-wide: every node's status carries the same list.",
     )
@@ -5649,8 +5766,8 @@ class Status5(BaseModel):
 
 
 class EndpointList(BaseModel):
-    endpoints: list[Endpoint]
-    structural: list[StructuralEndpoint] | None = Field(
+    endpoints: list_aliased[Endpoint]
+    structural: list_aliased[StructuralEndpoint] | None = Field(
         None,
         description="The root and the Aggregator — the endpoints `endpoints` does not list — root first, then by number (0.5.0).",
     )
@@ -5659,12 +5776,12 @@ class EndpointList(BaseModel):
 class TopologyGraph(BaseModel):
     as_of: AwareDatetime = Field(..., description="When the graph was read, on the node's or the controller's clock.")
     family: NodeTopologyFamily
-    nodes: list[TopologyNode]
-    edges: list[TopologyEdge]
+    nodes: list_aliased[TopologyNode]
+    edges: list_aliased[TopologyEdge]
 
 
 class SurfaceEffective(BaseModel):
-    endpoints: list[SurfaceEndpoint] = Field(..., description="The endpoints other than the root, by key.")
+    endpoints: list_aliased[SurfaceEndpoint] = Field(..., description="The endpoints other than the root, by key.")
     root: SurfaceEndpoint
 
 
@@ -5672,7 +5789,7 @@ class SurfaceChange(BaseModel):
     after: str = Field(..., description="The new surface's digest, 64 hex digits.")
     at: AwareDatetime = Field(..., description="When the node raised the ConfigurationVersion.")
     before: str = Field(..., description="The digest last persisted for the endpoint.")
-    changes: list[SurfaceElementChange] = Field(
+    changes: list_aliased[SurfaceElementChange] = Field(
         ..., description="The differences; empty when only the earlier digest was available."
     )
     endpoint: str = Field(..., description="The endpoint's key.")
@@ -5687,60 +5804,86 @@ class EndpointDetail(BaseModel):
     reachable: bool = Field(
         ..., description="BridgedDeviceBasicInformation Reachable where the endpoint serves it; true elsewhere."
     )
-    device_types: list[EndpointDeviceType] = Field(..., description="The Descriptor's DeviceTypeList in its order.")
+    serial_number: str | None = Field(
+        None,
+        description="BridgedDeviceBasicInformation SerialNumber, where the endpoint serves it (0.22.0); absent when it does not or the value is empty.",
+    )
+    node_label: str | None = Field(
+        None,
+        description="BridgedDeviceBasicInformation NodeLabel, where the endpoint serves it (0.22.0); absent when it does not or the value is empty.",
+    )
+    product_name: str | None = Field(
+        None,
+        description="BridgedDeviceBasicInformation ProductName, where the endpoint serves it (0.22.0); absent when it does not or the value is empty.",
+    )
+    unique_id: str | None = Field(
+        None,
+        description="BridgedDeviceBasicInformation UniqueID, where the endpoint serves it (0.22.0); absent when it does not or the value is empty.",
+    )
+    device_types: list_aliased[EndpointDeviceType] = Field(
+        ..., description="The Descriptor's DeviceTypeList in its order."
+    )
     scope: str | None = Field(
         None, description="The snapshot scope a node-side endpoint was assembled from; absent on the controller side."
     )
-    tags: list[SemanticTag] = Field(..., description="The Descriptor's TagList; empty when the endpoint serves none.")
-    labels: list[EndpointLabel] = Field(..., description="The FixedLabel LabelList, then the UserLabel LabelList.")
-    parts: list[int] = Field(
+    tags: list_aliased[SemanticTag] = Field(
+        ..., description="The Descriptor's TagList; empty when the endpoint serves none."
+    )
+    labels: list_aliased[EndpointLabel] = Field(
+        ..., description="The FixedLabel LabelList, then the UserLabel LabelList."
+    )
+    parts: list_aliased[int] = Field(
         ...,
         description="The endpoint numbers of its direct children — the endpoints whose parent it is, not every descendant its PartsList names.",
     )
-    clusters: list[ClusterDetail] = Field(..., description="The server clusters in id order.")
+    clusters: list_aliased[ClusterDetail] = Field(..., description="The server clusters in id order.")
     conformance: ConformanceVerdict | None = None
-    decisions: list[SurfaceDecision] | None = Field(
+    decisions: list_aliased[SurfaceDecision] | None = Field(
         None,
         description="The node's surface decisions on this endpoint (0.4.1, node family only), as `GET /node/surface` lists them.",
     )
 
 
 class RSSIMatrixResponse(BaseModel):
-    items: list[RSSIMatrixCentral]
+    items: list_aliased[RSSIMatrixCentral]
 
 
 class TaxonomyResponse(BaseModel):
-    centrals: list[TaxonomyCentral]
+    centrals: list_aliased[TaxonomyCentral]
 
 
 class UnIgnoreCandidateList(BaseModel):
-    candidates: list[str]
+    candidates: list_aliased[str]
     include_master: bool | None = None
-    groups: list[UnIgnoreCandidateGroup] | None = Field(
+    groups: list_aliased[UnIgnoreCandidateGroup] | None = Field(
         None,
         description="One entry per (parameter, paramset), with the models and channels it occurs on. The flat `candidates` list is the cross-product of parameter x model x channel in three pattern formats — a 399-device fleet yields ~2800 strings out of ~45 parameters — so clients that render a picker should use this instead. Both paramsets are always present here, each group tagged with its own; `include_master` governs only `candidates`.",
     )
-    reasons: list[UnIgnoreReason] | None = Field(
+    reasons: list_aliased[UnIgnoreReason] | None = Field(
         None, description="Every suppression category the groups can carry, in display order."
     )
 
 
 class SurfaceReport(BaseModel):
     assembled: bool = Field(..., description="The report reads the assembled topology.")
-    changed: list[SurfaceChange] = Field(
+    changed: list_aliased[SurfaceChange] = Field(
         ...,
         description="The surface changes announced in this process, oldest first (the node keeps the last hundred).",
     )
-    decisions: list[SurfaceDecision] = Field(..., description="Every decision of the policy chain, in its order.")
+    decisions: list_aliased[SurfaceDecision] = Field(
+        ..., description="Every decision of the policy chain, in its order."
+    )
     effective: SurfaceEffective
-    extensions: list[str] = Field(
+    extensions: list_aliased[str] = Field(
         ..., description="The enabled ahead-of-matter.js register IDs without the retired ones, sorted."
     )
     level: str = Field(..., description="The specification level the surface is composed at.")
-    level_origin: str = Field(..., description='"explicit", "profile <name>[, <name>…]" or "pin".')
+    level_origin: SurfaceLevelOrigin
     policies: str = Field(..., description="The digest of the policies, 64 hex digits.")
-    profiles: list[str] = Field(..., description="The selected controller profiles, sorted.")
-    withheld: list[SurfaceElement] = Field(..., description="The elements the level policy withheld an endpoint for.")
+    profiles: list_aliased[str] = Field(..., description="The selected controller profiles, sorted.")
+    withheld: list_aliased[SurfaceElement] = Field(
+        ..., description="The elements the level policy withheld an endpoint for."
+    )
 
 
 TaxonomyNode.model_rebuild()
