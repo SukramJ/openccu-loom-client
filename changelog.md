@@ -1,4 +1,6 @@
-# Version 2026.12.5 (2026-12-11)
+# Version 2026.12.5 (2026-12-13)
+
+- Bump `aiohomematic` to `2026.12.5` in `requirements.txt`.
 
 - **Fix: `device_coordinator.refresh_firmware_data` re-reads the firmware.**
   It called `POST /devices/refresh`, which only lists the devices, so the
