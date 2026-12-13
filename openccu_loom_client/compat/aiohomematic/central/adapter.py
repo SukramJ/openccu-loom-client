@@ -93,6 +93,7 @@ from openccu_loom_client.compat.aiohomematic.model.event import make_generic_eve
 from openccu_loom_client.compat.aiohomematic.model.event_group import build_event_groups
 from openccu_loom_client.compat.aiohomematic.model.generic import make_generic_data_point
 from openccu_loom_client.compat.aiohomematic.model.hub import make_program_data_points, make_sysvar_data_point
+from openccu_loom_client.compat.aiohomematic.model.last_seen import LoomDpLastSeen
 from openccu_loom_client.compat.aiohomematic.model.update import DpUpdate, make_update_data_point
 from openccu_loom_client.compat.aiohomematic.model.week_profile import (
     ClimateWeekProfileDp,
@@ -1367,6 +1368,7 @@ class LoomCentralAdapter:
         # One firmware-update data point per device, kept across passes for the
         # same reason: HA holds the instance the first announce carried.
         self._update_data_points: Final[dict[str, DpUpdate]] = {}
+        self._last_seen_data_points: Final[dict[str, LoomDpLastSeen]] = {}
         # locale-aware labels of suppressed calculated DPs, keyed by
         # (device_address, channel_no) — consumed by the combined-DP
         # bootstrap to name the replacement number like the reference.
@@ -1887,6 +1889,9 @@ class LoomCentralAdapter:
         # One firmware-update data point per updatable device (uid
         # ``loom_<address>_update``), mirroring aiohomematic's DpUpdate.
         update_dps = self._update_data_points_of_store()
+        # One "last seen" timestamp sensor per device (uid
+        # ``loom_<address>_last_seen``); openccu-loom only.
+        last_seen_dps = self._last_seen_data_points_of_store()
         event_groups = self.query_facade.get_event_groups(registered=False)
         alarm_panels = list(self._client.store.alarm_panels)
         # Identity map so only panels that actually survive the category gate
@@ -1899,6 +1904,7 @@ class LoomCentralAdapter:
             *self._extra_data_points.values(),
             *hub_dps,
             *update_dps,
+            *last_seen_dps,
             *event_groups,
             *alarm_panels,
         ):
@@ -1958,6 +1964,27 @@ class LoomCentralAdapter:
             if dp is None:
                 dp = make_update_data_point(device=device, store=store, ha_bus=self._ha_bus)
                 self._update_data_points[address] = dp
+            out.append(dp)
+        return out
+
+    def _last_seen_data_points_of_store(self) -> list[LoomDpLastSeen]:
+        """
+        Return the "last seen" data point of every device, cached.
+
+        Same identity rule as :meth:`_update_data_points_of_store`: a device
+        keeps the instance HA registered, and an entry is dropped once its
+        device left the store or was replaced by a new object.
+        """
+        store = self._client.store
+        devices = {device.address: device for device in store.devices}
+        for address in [a for a, dp in self._last_seen_data_points.items() if devices.get(a) is not dp.device]:
+            del self._last_seen_data_points[address]
+        out: list[LoomDpLastSeen] = []
+        for address, device in devices.items():
+            dp = self._last_seen_data_points.get(address)
+            if dp is None:
+                dp = LoomDpLastSeen(device=device, store=store)
+                self._last_seen_data_points[address] = dp
             out.append(dp)
         return out
 
