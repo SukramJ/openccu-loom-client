@@ -1,3 +1,17 @@
+# Version 2026.12.7 (2026-12-13)
+
+- **A "last seen" sensor per device** (openccu-loom#1266). The compat layer
+  announces one `LoomDpLastSeen` per device (category `sensor`, unique id
+  `loom_<address>_last_seen`) alongside the firmware-update data point. Its
+  value is `Device.last_refreshed`, the device summary's
+  `availability.LastRefreshed`: when the daemon last observed any of the
+  device's VALUES data, persisted by the daemon across restarts. Its name is
+  the daemon's `discovery.last_seen` label from `GET /i18n/entities`, and it is
+  available while the device is, as the daemon's own Home Assistant discovery
+  entity is. The refresh bridge announces it on every `device.refreshed` push,
+  after the wire bridge has advanced the store. aiohomematic has no
+  counterpart; Home Assistant maps it in homematicip_local#1454.
+
 # Version 2026.12.6 (2026-12-13)
 
 - **Wire layer regenerated from openccu-loom v0.115.0** (api 21.1.0,

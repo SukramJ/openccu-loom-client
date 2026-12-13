@@ -2127,6 +2127,7 @@ class TestRebootstrapKeepsIdentity:
 
         from openccu_loom_client.compat.aiohomematic.model.calculated import CalculatedDpBinarySensor
         from openccu_loom_client.compat.aiohomematic.model.combined import CombinedDurationDp
+        from openccu_loom_client.compat.aiohomematic.model.last_seen import LoomDpLastSeen
         from openccu_loom_client.compat.aiohomematic.model.update import DpUpdate
         from openccu_loom_client.compat.aiohomematic.model.week_profile import ScheduleChannelSwitch, WeekProfileDp
         from openccu_loom_client.wire.rest import CalculatedDPSummary
@@ -2204,7 +2205,14 @@ class TestRebootstrapKeepsIdentity:
         await adapter._looper.block_till_done()
         assert len(seen) == 1
         first = {dp.unique_id: dp for dp in seen[0]}
-        kinds = (DpUpdate, CalculatedDpBinarySensor, WeekProfileDp, ScheduleChannelSwitch, CombinedDurationDp)
+        kinds = (
+            DpUpdate,
+            LoomDpLastSeen,
+            CalculatedDpBinarySensor,
+            WeekProfileDp,
+            ScheduleChannelSwitch,
+            CombinedDurationDp,
+        )
         for kind in kinds:
             assert any(isinstance(dp, kind) for dp in first.values()), kind
         for dp in first.values():
@@ -2224,6 +2232,9 @@ class TestRebootstrapKeepsIdentity:
             dp for dp in first.values() if isinstance(dp, CalculatedDpBinarySensor)
         )
         assert adapter._update_data_points_of_store() == [next(dp for dp in first.values() if isinstance(dp, DpUpdate))]
+        assert adapter._last_seen_data_points_of_store() == [
+            next(dp for dp in first.values() if isinstance(dp, LoomDpLastSeen))
+        ]
 
     async def test_climate_week_profile_follows_the_daemons_current_profile(self) -> None:
         from openccu_loom_client.compat.aiohomematic.model.week_profile import ClimateWeekProfileDp

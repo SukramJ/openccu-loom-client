@@ -20,6 +20,8 @@ using the ``central`` id the daemon stamps on every payload:
 * ``SysvarChangedEvent`` → sysvar unique id
   (the daemon-stamped ``unique_id``; the name slug only as a
   pre-0.68.0 fallback — see ``_sysvar_event_key``)
+* ``DeviceRefreshedEvent`` → the device's "last seen" unique id
+  (``loom_<address>_last_seen``, see ``model/last_seen.py``)
 
 It also bridges the daemon's optimistic-rollback broadcast:
 
@@ -53,6 +55,7 @@ from openccu_loom_client.compat.aiohomematic._upstream import (
 )
 from openccu_loom_client.compat.aiohomematic.model.custom import custom_unique_id
 from openccu_loom_client.compat.aiohomematic.model.hub import legacy_sysvar_unique_id
+from openccu_loom_client.compat.aiohomematic.model.last_seen import publish_last_seen_changed
 from openccu_loom_client.compat.aiohomematic.model.update import publish_update_changed
 from openccu_loom_client.events import (
     AlarmCountdownEvent,
@@ -67,6 +70,7 @@ from openccu_loom_client.events import (
     DeviceCreatedEvent as LoomDeviceCreatedEvent,
     DeviceFirmwareChangedEvent as LoomDeviceFirmwareChangedEvent,
     DeviceMetadataChangedEvent as LoomDeviceMetadataChangedEvent,
+    DeviceRefreshedEvent as LoomDeviceRefreshedEvent,
     DeviceRemovedEvent as LoomDeviceRemovedEvent,
     ProgramChangedEvent,
     ScheduleChangedEvent as LoomScheduleChangedEvent,
@@ -113,6 +117,7 @@ def install_refresh_bridge(
     _wire_alarm_events(group=group, store=store, ha_bus=ha_bus)
     _wire_schedules(group=group, store=store, ha_bus=ha_bus)
     _wire_firmware(group=group, store=store, ha_bus=ha_bus)
+    _wire_last_seen(group=group, store=store, ha_bus=ha_bus)
 
 
 def _device_attrs(*, store: LoomStore, address: str) -> tuple[str, str, str | None]:
@@ -524,3 +529,22 @@ def _wire_firmware(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEve
             await publish_update_changed(ha_bus=ha_bus, store=store, address=address)
 
     group.subscribe(event_type=LoomDeviceFirmwareChangedEvent, handler=on_device_firmware_changed)
+
+
+def _wire_last_seen(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEventBus) -> None:
+    """
+    Announce a moved "last seen" time to the device's last-seen entity.
+
+    The wire bridge advances ``LastRefreshed`` on the store first — its group
+    is registered before this one and the bus fans out in registration order —
+    so the entity re-reads the new time. A push for a device the store does not
+    hold is not announced.
+    """
+
+    async def on_device_refreshed(event: LoomDeviceRefreshedEvent) -> None:
+        address = event.payload.device_address
+        if store.get_device(address=address) is None:
+            return
+        await publish_last_seen_changed(ha_bus=ha_bus, store=store, address=address)
+
+    group.subscribe(event_type=LoomDeviceRefreshedEvent, handler=on_device_refreshed)
