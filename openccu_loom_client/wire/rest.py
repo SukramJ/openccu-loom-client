@@ -1251,6 +1251,14 @@ class SysvarSummary(BaseModel):
         None,
         description='Device part of `channel` (before the ":"). Clients use it to\ngroup the entity under the owning physical device; absent\ntogether with `channel` (entity belongs on the hub card).\n',
     )
+    last_changed_at: AwareDatetime | None = Field(
+        None,
+        description="When the daemon saw the value change last (UTC, milliseconds).\nKept across daemon restarts; a change made while the daemon was\ndown is stamped with its first observation after the restart.\nThe CCU's own timestamp is not used, because ReGa resets it to\nits start time on every restart. Absent before the first\nobservation.\n",
+    )
+    last_seen_at: AwareDatetime | None = Field(
+        None,
+        description="When the daemon last observed the value, a repeated value\nincluded (UTC, milliseconds). Absent before the first\nobservation.\n",
+    )
 
 
 class SysvarSetRequest(BaseModel):
@@ -1721,6 +1729,10 @@ class SysvarChangedPayload(BaseModel):
     )
     device_address: str | None = Field(
         None, description='Device part of `channel` (before the ":"); omitted together\nwith `channel`.\n'
+    )
+    last_changed_at: AwareDatetime | None = Field(
+        None,
+        description="The variable's change time as `SysvarSummary.last_changed_at`\nreports it when the frame is built: normally the time of this\nchange, or of a later one already recorded. The first\nobservation after a daemon restart also raises the frame; when\nits value equals the stored one, this is the stored change\ntime. Omitted when the variable has left the hub.\n",
     )
 
 
