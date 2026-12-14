@@ -575,9 +575,12 @@ class _HubProtocolSurface(_CommonProtocolSurface):
 
     @property
     def modified_at(self) -> Any:
-        # modified_at / last_seen_at are not on the hub summaries in the pinned
-        # wire schema — deliberate cross-version probes.
-        return getattr(self.summary, "modified_at", None)
+        # aiohomematic model/hub/data_point.py:GenericHubDataPoint.write_value
+        # stamps modified_at when the value changes and refreshed_at on every
+        # read; the sysvar summary carries the daemon's persisted pair
+        # (last_changed_at / last_seen_at). ``getattr`` probe: programs and
+        # hub singletons carry neither (None).
+        return getattr(self.summary, "last_changed_at", None)
 
     @property
     def refreshed_at(self) -> Any:

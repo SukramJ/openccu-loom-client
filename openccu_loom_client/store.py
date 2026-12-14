@@ -1269,13 +1269,27 @@ class LoomStore:
 
         Unknown sysvars are logged + ignored (same rationale as
         :meth:`apply_value_changed`).
+
+        The push's ``last_changed_at`` replaces the cached change time, so
+        the summary does not keep the time of the last catalogue read. An
+        absent one keeps the cached time: it means a daemon older than
+        api 21.3.0 or a variable that has left the hub, never "unchanged
+        since forever". ``last_seen_at`` is not on the push; a change is an
+        observation, so it is raised to at least the change time.
         """
         sysvar = self._sysvars.get(payload.name)
         if sysvar is None:
             _LOGGER.debug("sysvar_changed for unknown sysvar %r — ignoring", payload.name)
             return
+        times: dict[str, Any] = {}
+        if (changed_at := payload.last_changed_at) is not None:
+            times["last_changed_at"] = changed_at
+            seen_at = sysvar.summary.last_seen_at
+            if seen_at is None or seen_at < changed_at:
+                times["last_seen_at"] = changed_at
         new_summary = sysvar.summary.model_copy(
             update={
+                **times,
                 "value": payload.value,
                 "observed": True,
                 # The push carries the device link (the same value the REST

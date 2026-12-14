@@ -1,3 +1,18 @@
+# Version 2026.12.8 (2026-12-14)
+
+- **Wire layer regenerated from openccu-loom v0.117.0** (api 21.3.0, #286).
+  `SysvarSummary` gains `last_changed_at` and `last_seen_at`,
+  `SysvarChangedPayload` gains `last_changed_at`; `DAEMON_API_VERSION` is
+  21.3.0.
+- **System variables carry the daemon's change time** (openccu-loom#1264).
+  `Sysvar.last_changed_at` and `Sysvar.last_seen_at` expose the daemon's
+  persisted times. A `hub.sysvar_changed` push now carries its change time
+  into the cached summary, which kept the time of the last catalogue read
+  before; `last_seen_at` is raised to at least that time. A push without the
+  field (an older daemon) keeps the cached time. The compat layer's sysvar
+  `modified_at` reads `last_changed_at`, as aiohomematic's hub data points
+  stamp `modified_at` on a value change; it returned `None` before.
+
 # Version 2026.12.7 (2026-12-13)
 
 - **A "last seen" sensor per device** (openccu-loom#1266). The compat layer
