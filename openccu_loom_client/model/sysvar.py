@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from openccu_loom_client.wire.rest import SysvarSummary
@@ -70,6 +71,28 @@ class Sysvar:
     def is_observed(self) -> bool:
         """Return whether the daemon streams updates for this sysvar."""
         return self._summary.observed
+
+    @property
+    def last_changed_at(self) -> datetime | None:
+        """
+        Return when the daemon last saw the value change (UTC).
+
+        The daemon persists it across restarts and never takes the CCU's
+        own timestamp, which ReGa resets on every CCU restart. ``None``
+        before the first observation, and always on a daemon older than
+        api 21.3.0.
+        """
+        return self._summary.last_changed_at
+
+    @property
+    def last_seen_at(self) -> datetime | None:
+        """
+        Return when the daemon last observed the value, a repeat included (UTC).
+
+        ``None`` before the first observation, and always on a daemon older
+        than api 21.3.0.
+        """
+        return self._summary.last_seen_at
 
     # ---- device attachment ----
 
