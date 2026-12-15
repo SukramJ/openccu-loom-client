@@ -1253,7 +1253,7 @@ class SysvarSummary(BaseModel):
     )
     last_changed_at: AwareDatetime | None = Field(
         None,
-        description="When the daemon saw the value change last (UTC, milliseconds).\nKept across daemon restarts; a change made while the daemon was\ndown is stamped with its first observation after the restart.\nThe CCU's own timestamp is not used, because ReGa resets it to\nits start time on every restart. Absent before the first\nobservation.\n",
+        description="When the value changed last (UTC, milliseconds). Kept across\ndaemon restarts. A change made while the daemon was not\nobserving is stamped with the CCU's last write of the variable\nwhen the CCU reports one, else with the first observation after\nthe restart; either is no earlier than the change (the CCU's\nwrite time to the whole second). The CCU's write\ntime alone is no change time, because a write of the same value\nand a ReGa restart move it too. Absent before the first\nobservation.\n",
     )
     last_seen_at: AwareDatetime | None = Field(
         None,
