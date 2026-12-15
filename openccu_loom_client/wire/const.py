@@ -18,5 +18,5 @@ VERSION: Final = "0.5.10"
 # types match the daemon build exactly; inequality means they were
 # generated from a different build — fall back to DAEMON_API_VERSION
 # vs `api_version` for compatibility reasoning.
-SCHEMA_DIGEST: Final = "sha256:b9046677a2c4ae4216684d5803cd31bb4e00aeda483a9199c051e52605433f9a"
-DAEMON_API_VERSION: Final = "21.3.0"
+SCHEMA_DIGEST: Final = "sha256:7cad6377b20e1c5c1431615e7cb82ea6a58b21ee9c59d5f1d845f2af0660caac"
+DAEMON_API_VERSION: Final = "21.3.1"
