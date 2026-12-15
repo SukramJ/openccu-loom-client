@@ -1,3 +1,13 @@
+# Version 2026.12.9 (2026-12-15)
+
+- **Wire layer regenerated from openccu-loom v0.118.0** (api 21.3.1, #288).
+  Only the description of `SysvarSummary.last_changed_at` moves;
+  `DAEMON_API_VERSION` is 21.3.1.
+- **`Sysvar.last_changed_at` describes the daemon's refined change time**
+  (openccu-loom#1271). The docstring said the daemon never takes the CCU's
+  timestamp; since api 21.3.1 a change made while the daemon was not
+  observing carries the CCU's last write of the variable.
+
 # Version 2026.12.8 (2026-12-14)
 
 - **Wire layer regenerated from openccu-loom v0.117.0** (api 21.3.0, #286).
