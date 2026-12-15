@@ -75,12 +75,14 @@ class Sysvar:
     @property
     def last_changed_at(self) -> datetime | None:
         """
-        Return when the daemon last saw the value change (UTC).
+        Return when the value last changed (UTC).
 
-        The daemon persists it across restarts and never takes the CCU's
-        own timestamp, which ReGa resets on every CCU restart. ``None``
-        before the first observation, and always on a daemon older than
-        api 21.3.0.
+        The daemon persists it across restarts. A change made while the
+        daemon was not observing carries the CCU's last write of the
+        variable when the CCU reports one (api 21.3.1), else the daemon's
+        first observation after its restart; either is no earlier than the
+        change. ``None`` before the first observation, and always on a
+        daemon older than api 21.3.0.
         """
         return self._summary.last_changed_at
 
