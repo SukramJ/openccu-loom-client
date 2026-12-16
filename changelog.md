@@ -20,6 +20,10 @@
   `GET /system/feature-catalog`.
 - **`list_ccus` carries the full feature state**: the entry's `variant`, and
   per feature also `delivery`, `poll_interval_s` and `unlock`.
+- **Protocol parity for the feature overview.** Bump `aiohomematic` to
+  `2026.12.8` in `requirements.txt`; the parity tests check that the compat
+  central satisfies `FeatureOverviewProviderProtocol` and that the twin
+  dataclasses carry the reference's fields.
 
 # Version 2026.12.9 (2026-12-15)
 
