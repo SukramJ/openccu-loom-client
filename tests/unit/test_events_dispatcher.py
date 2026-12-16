@@ -44,6 +44,7 @@ from openccu_loom_client.events import (
     HubInboxChangedEvent,
     HubMetricsChangedEvent,
     HubServiceMessageCountChangedEvent,
+    NodeDiagnosticReportEvent,
     NodeEndpointsChangedEvent,
     NodeExposureChangedEvent,
     NodeFabricAddedEvent,
@@ -454,6 +455,18 @@ class TestDispatch:
             ("node.endpoints_changed", {}, NodeEndpointsChangedEvent),
             ("node.exposure_changed", {"keys": ["0001:1"]}, NodeExposureChangedEvent),
             ("node.surface_changed", {"endpoints": ["0001:1"]}, NodeSurfaceChangedEvent),
+            (
+                "node.diagnostic_report",
+                {
+                    "id": "r1",
+                    "kind": "reachability",
+                    "role": "device",
+                    "start": "2026-12-16T09:00:00Z",
+                    "end": "2026-12-16T09:00:05Z",
+                    "outcome": "failed",
+                },
+                NodeDiagnosticReportEvent,
+            ),
         ],
     )
     def test_other_known_types(self, type_id: str, payload: dict, expected_cls: type) -> None:
