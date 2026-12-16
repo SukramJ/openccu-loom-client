@@ -262,6 +262,7 @@ class TestListCcus:
                     model="CCU3",
                     available=True,
                     system_type=None,
+                    variant=None,
                     features={},
                 ),
             ]
@@ -281,6 +282,7 @@ class TestListCcus:
                 "model": "CCU3",
                 "available": True,
                 "system_type": None,
+                "variant": None,
                 "features": {},
             }
         ]

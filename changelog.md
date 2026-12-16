@@ -7,6 +7,19 @@
 - **New event `NodeDiagnosticReportEvent`** for the admin-only broadcast
   `node.diagnostic_report`, with the payload `DiagnosticReportSummary`: the
   head of a diagnostic report the Matter node kept.
+- **`central.feature_overview` on the compat adapter** (feature catalog P3).
+  The loom twin of aiohomematic's `FeatureOverview` (2026.12.8): the same
+  `as_dict()` shape and `get(key=)`, with `path` `loom`. It is built from
+  the central's `GET /system/ccu` entry (`variant`, `model`, `features`
+  with delivery, poll interval and unlock hints) and the daemon's
+  catalog. A catalog key the daemon does not report takes the own
+  variant's `loom` cell. An unsupported feature also names the `direct`
+  path and the other variants that offer it. The catalog is read once; a
+  daemon without the endpoint leaves `catalog` `None`.
+- **New `SystemOperations.get_feature_catalog()`** for
+  `GET /system/feature-catalog`.
+- **`list_ccus` carries the full feature state**: the entry's `variant`, and
+  per feature also `delivery`, `poll_interval_s` and `unlock`.
 
 # Version 2026.12.9 (2026-12-15)
 

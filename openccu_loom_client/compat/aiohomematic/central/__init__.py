@@ -252,14 +252,18 @@ async def list_ccus(
     Connects to the daemon (raising ``LoomAuthError`` / ``LoomTransportError``
     on bad token / unreachable host), reads ``GET /system/ccu`` and returns a
     plain-dict projection (``name``, ``serial``, ``host``, ``model``,
-    ``available``, ``system_type``, ``features``) so the caller stays
-    decoupled from the wire types.
+    ``available``, ``system_type``, ``variant``, ``features``) so the caller
+    stays decoupled from the wire types.
 
     ``system_type`` is ``"ccu"`` or ``"openccu-lite"``, ``None`` until the
-    central's first bring-up or on an older daemon. ``features`` maps each
-    feature key to ``{"available", "reason", "scope"}`` as plain values
-    (``reason`` / ``scope`` ``None`` when absent); an empty map means the
-    daemon does not report features, not that the central offers nothing.
+    central's first bring-up or on an older daemon; ``variant`` is the
+    central's feature-catalog column (``ccu``, ``openccu``, ``openccu_ha_app``,
+    ``openccu_lite``), ``None`` until the product is resolved. ``features``
+    maps each feature key to ``{"available", "reason", "scope", "addon",
+    "delivery", "poll_interval_s", "unlock"}`` as plain values (``None`` when
+    absent, ``unlock`` a list of ``{"kind", "value", "note"?}``); an empty map
+    means the daemon does not report features, not that the central offers
+    nothing.
 
     ``serial`` and ``host`` are admin-only since daemon api 7.6.0 and read
     as empty strings for a viewer or operator token. The config flow needs
@@ -315,12 +319,16 @@ async def list_ccus(
             "model": ccu.model,
             "available": ccu.available,
             "system_type": _plain(value=ccu.system_type),
+            "variant": _plain(value=ccu.variant),
             "features": {
                 key: {
                     "available": state.available,
                     "reason": _plain(value=state.reason),
                     "scope": state.scope,
                     "addon": state.addon,
+                    "delivery": _plain(value=state.delivery),
+                    "poll_interval_s": state.poll_interval_s,
+                    "unlock": [req.model_dump(mode="json", exclude_none=True) for req in (state.unlock or ())],
                 }
                 for key, state in (ccu.features or {}).items()
             },
