@@ -534,3 +534,42 @@ def test_twin_methods_have_the_reference_call_shape() -> None:
     )
     stale = sorted(_KNOWN_CALL_SHAPE_DIVERGENCES - found.keys())
     assert not stale, f"no longer divergent, drop from _KNOWN_CALL_SHAPE_DIVERGENCES: {stale}"
+
+
+# --- feature overview: the central surface homematicip_local reads on both backends ---
+
+
+def test_adapter_satisfies_feature_overview_provider_protocol() -> None:
+    """
+    The compat central offers `feature_overview` like aiohomematic's central does.
+
+    homematicip_local reads `central.feature_overview.as_dict()` for its diagnostics and
+    the feature panel without asking which backend is connected.
+    """
+    from aiohomematic.interfaces.central import FeatureOverviewProviderProtocol
+
+    from openccu_loom_client.compat.aiohomematic.central.adapter import LoomCentralAdapter
+
+    missing = sorted(
+        name for name in _protocol_attrs(FeatureOverviewProviderProtocol) if not hasattr(LoomCentralAdapter, name)
+    )
+    assert missing == [], f"LoomCentralAdapter misses {missing} of FeatureOverviewProviderProtocol"
+
+
+@pytest.mark.parametrize("class_name", ["FeatureUnlock", "FeatureState", "FeatureOverview"])
+def test_feature_overview_twin_has_the_reference_fields(class_name: str) -> None:
+    """
+    The twin dataclasses carry the reference's fields, so `as_dict()` yields the same shape.
+
+    The values differ in type only (plain strings instead of aiohomematic's StrEnums), which
+    `as_dict()` flattens to the same JSON on both sides.
+    """
+    from dataclasses import fields
+
+    from aiohomematic.central import feature_overview as reference
+
+    from openccu_loom_client.compat.aiohomematic.central import feature_overview as twin
+
+    reference_fields = [f.name for f in fields(getattr(reference, class_name))]
+    twin_fields = [f.name for f in fields(getattr(twin, class_name))]
+    assert twin_fields == reference_fields
