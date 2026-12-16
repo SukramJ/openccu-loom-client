@@ -388,6 +388,8 @@ class Feature(_TolerantStrMixinEnum):
     HubSystemUpdate = "hub.system_update"
     HubSystemUpdateInstall = "hub.system_update.install"
     HubSysvars = "hub.sysvars"
+    HubSysvarsChangeTime = "hub.sysvars.change_time"
+    HubSysvarsPush = "hub.sysvars.push"
     InstallMode = "install_mode"
     InstallModeLocal = "install_mode.local"
     RadioDutyCycle = "radio.duty_cycle"
@@ -405,11 +407,20 @@ class Feature(_TolerantStrMixinEnum):
     TaxonomyTree = "taxonomy.tree"
 
 
+class FeatureDelivery(_TolerantStrMixinEnum):
+    Hybrid = "hybrid"
+    OnDemand = "on_demand"
+    Poll = "poll"
+    Push = "push"
+
+
 class FeatureReason(_TolerantStrMixinEnum):
     AddonNotRunning = "addon_not_running"
     MissingScope = "missing_scope"
+    NotConfigured = "not_configured"
     NotReady = "not_ready"
     NotSupported = "not_supported_by_system"
+    ProbeFailed = "probe_failed"
 
 
 class Field(_TolerantStrMixinEnum):
@@ -1081,6 +1092,13 @@ class SystemType(_TolerantStrMixinEnum):
     Auto = "auto"
     CCU = "ccu"
     OpenCCULite = "openccu-lite"
+
+
+class SystemVariant(_TolerantStrMixinEnum):
+    CCU = "ccu"
+    OpenCCU = "openccu"
+    OpenCCUHaApp = "openccu_ha_app"
+    OpenCCULite = "openccu_lite"
 
 
 class ValueBehavior(_TolerantStrMixinEnum):
