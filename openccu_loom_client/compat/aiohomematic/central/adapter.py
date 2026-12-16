@@ -72,6 +72,7 @@ from openccu_loom_client.compat.aiohomematic.central.configurable_devices import
     build_configurable_devices,
 )
 from openccu_loom_client.compat.aiohomematic.central.events import SystemInformationChangedEvent
+from openccu_loom_client.compat.aiohomematic.central.feature_overview import FeatureOverview, build_feature_overview
 from openccu_loom_client.compat.aiohomematic.central.held_devices import HeldDeviceAnnouncer
 from openccu_loom_client.compat.aiohomematic.central.hub_coordinator import _HubCoordinator
 from openccu_loom_client.compat.aiohomematic.central.refresh import install_refresh_bridge
@@ -113,7 +114,7 @@ from openccu_loom_client.events import (
 )
 from openccu_loom_client.exceptions import BaseLoomException, LoomForbiddenError, LoomHttpError, LoomNotFoundError
 from openccu_loom_client.wire.enums import CentralState, DataPointCategory
-from openccu_loom_client.wire.rest import BackupEntry
+from openccu_loom_client.wire.rest import BackupEntry, FeatureCatalog, SystemCCUEntry
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -1314,6 +1315,13 @@ class LoomCentralAdapter:
         # value above is a placeholder, and replacing it is a population, not
         # a change worth announcing.
         self._system_information_read = False
+        # The central's last /system/ccu entry and the daemon's feature
+        # catalog, read with the system information; feature_overview is
+        # built from both. The catalog is static, so it is read until one
+        # read settles it (a body, or a 404 from a daemon without it).
+        self._ccu_entry: SystemCCUEntry | None = None
+        self._feature_catalog: FeatureCatalog | None = None
+        self._feature_catalog_settled = False
         # Make the store build categorised Dp* / CustomDp* instances so
         # HA-side isinstance dispatch works on the live objects. Must be
         # set before bootstrap() runs.
@@ -1472,6 +1480,25 @@ class LoomCentralAdapter:
     def system_information(self) -> SystemInformation:
         """Return the cached daemon + CCU system information."""
         return self._system_information
+
+    @property
+    def feature_overview(self) -> FeatureOverview:
+        """
+        Return the backend variant, the runtime state per catalog feature, and the catalog.
+
+        The loom twin of aiohomematic's ``central.feature_overview``: same
+        ``as_dict()`` shape, ``path`` ``loom``, built from the daemon's
+        feature map of this central and its feature catalog.
+        """
+        info = self._system_information
+        return build_feature_overview(
+            entry=self._ccu_entry,
+            catalog=self._feature_catalog,
+            ccu_type=str(info.ccu_type),
+            is_ha_app=info.is_ha_app,
+            version=info.version,
+            interfaces=info.available_interfaces,
+        )
 
     @property
     def config(self) -> Any:
@@ -2340,6 +2367,19 @@ class LoomCentralAdapter:
 
     # ---- internals ----
 
+    async def _read_feature_catalog(self) -> None:
+        """Read the daemon's feature catalog once; a 404 settles it as absent, other errors retry later."""
+        if self._feature_catalog_settled:
+            return
+        try:
+            self._feature_catalog = await self._client.system.get_feature_catalog()
+        except LoomNotFoundError:
+            _LOGGER.debug("daemon serves no feature catalog")
+        except Exception:
+            _LOGGER.debug("feature catalog unavailable during system-information refresh", exc_info=True)
+            return
+        self._feature_catalog_settled = True
+
     async def _refresh_system_information(self) -> None:
         info = await self._client.system.get_info()
         try:
@@ -2354,6 +2394,8 @@ class LoomCentralAdapter:
         ccu_entry = next((c for c in ccus if getattr(c, "name", None) == self._name), None)
         if ccu_entry is None and ccus:
             ccu_entry = ccus[0]
+        self._ccu_entry = ccu_entry
+        await self._read_feature_catalog()
         # The daemon builds every hub / internal / virtual-remote key from
         # the central's key anchor (``key_serial``, daemon api 20.3.0, ADR
         # 0096), which stays the first serial the central resolved when the

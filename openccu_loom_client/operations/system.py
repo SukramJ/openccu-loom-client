@@ -12,6 +12,7 @@ from openccu_loom_client.daemon_info import Info
 from openccu_loom_client.operations._base import _OperationsBase
 from openccu_loom_client.wire.rest import (
     AddonUpdateStatus,
+    FeatureCatalog,
     Health,
     HubDataPoints,
     HubMetricsEntry,
@@ -234,6 +235,18 @@ class SystemOperations(_OperationsBase):
         payload = await self._transport.request(method="GET", path="/system/ccu")
         entries = payload.get("entries", []) if isinstance(payload, dict) else (payload or [])
         return [SystemCCUEntry.model_validate(_with_features_default(entry=c)) for c in entries]
+
+    async def get_feature_catalog(self) -> FeatureCatalog:
+        """
+        Wire: ``GET /system/feature-catalog``. The curated feature catalog the daemon ships.
+
+        Static data: per feature key its group, default delivery, names and one
+        support cell per ``<variant>/<path>``. The keys are the ones
+        :meth:`list_system_ccus` reports as ``features``. A daemon without the
+        endpoint answers 404 (:class:`~openccu_loom_client.exceptions.LoomNotFoundError`).
+        """
+        payload = await self._transport.request(method="GET", path="/system/feature-catalog")
+        return FeatureCatalog.model_validate(payload)
 
     # ---- CCU maintenance (admin) ----
     #

@@ -425,15 +425,30 @@ class TestSystemTypeAndFeatures:
                 "reason": "missing_scope",
                 "scope": "backup",
                 "addon": None,
+                "delivery": None,
+                "poll_interval_s": None,
+                "unlock": [],
             },
             "hub.system_update.install": {
                 "available": False,
                 "reason": "not_supported_by_system",
                 "scope": None,
                 "addon": None,
+                "delivery": None,
+                "poll_interval_s": None,
+                "unlock": [],
             },
-            "system.reboot": {"available": True, "reason": None, "scope": None, "addon": None},
+            "system.reboot": {
+                "available": True,
+                "reason": None,
+                "scope": None,
+                "addon": None,
+                "delivery": None,
+                "poll_interval_s": None,
+                "unlock": [],
+            },
         }
+        assert result[0]["variant"] is None
         # Plain values, not wire enums: the config flow stores them as-is.
         assert type(result[0]["system_type"]) is str
         assert type(result[0]["features"]["system.backup.create"]["reason"]) is str
@@ -441,6 +456,85 @@ class TestSystemTypeAndFeatures:
         assert result[1]["system_type"] is None
         assert result[1]["features"] == {}
         assert result[1]["key_serial"] is None
+
+    async def test_list_ccus_carries_variant_delivery_and_unlock(self, mock_daemon: MockDaemon) -> None:
+        from openccu_loom_client.compat.aiohomematic.central import list_ccus
+
+        entry = {
+            **_LITE_ENTRY,
+            "variant": "openccu_lite",
+            "features": {
+                "hub.sysvars": {
+                    "available": False,
+                    "reason": "addon_not_running",
+                    "addon": "Logic",
+                    "delivery": "poll",
+                    "poll_interval_s": 30,
+                    "unlock": [{"kind": "addon", "value": "Logic", "note": {"en": "Logic add-on running"}}],
+                }
+            },
+        }
+        mock_daemon.get(f"{_BASE}/info", payload=_INFO)
+        mock_daemon.get(f"{_BASE}/system/ccu", payload=[entry])
+        result = await list_ccus(host=mock_daemon.host, port=mock_daemon.port, token="tok-123456")
+        assert result[0]["variant"] == "openccu_lite"
+        assert result[0]["features"]["hub.sysvars"] == {
+            "available": False,
+            "reason": "addon_not_running",
+            "scope": None,
+            "addon": "Logic",
+            "delivery": "poll",
+            "poll_interval_s": 30,
+            "unlock": [{"kind": "addon", "value": "Logic", "note": {"en": "Logic add-on running"}}],
+        }
+
+    async def test_feature_overview_from_entry_and_catalog(self, connected) -> None:
+        central, mock = connected
+        entry = {
+            **_CCU_ENTRY,
+            "model": "OpenCCU",
+            "variant": "openccu",
+            "features": {"system.reboot": {"available": True}},
+        }
+        catalog = {
+            "schema_version": 1,
+            "paths": {"loom": {}},
+            "variants": {"openccu": {"name": {"en": "OpenCCU"}, "paths": ["loom"]}},
+            "features": [
+                {
+                    "key": "system.reboot",
+                    "group": "system",
+                    "origin": "loom",
+                    "delivery": "on_demand",
+                    "name": {"en": "Reboot"},
+                    "support": {"openccu/loom": {"status": "supported"}},
+                }
+            ],
+        }
+        mock.get(f"{_BASE}/system/ccu", payload=[entry])
+        mock.get(f"{_BASE}/system/feature-catalog", payload=catalog)
+        mock.get(f"{_BASE}/interfaces", payload=[])
+        await central.validate_config_and_get_system_information()
+        overview = central.feature_overview.as_dict()
+        assert overview["path"] == "loom"
+        assert overview["variant"] == "openccu"
+        assert overview["backend"] == "OpenCCU"
+        assert overview["catalog"]["features"][0]["key"] == "system.reboot"
+        assert overview["features"] == [
+            {"key": "system.reboot", "available": True, "reason": None, "delivery": "on_demand", "unlock": []}
+        ]
+        assert central.feature_overview.get(key="system.reboot") is not None
+
+    async def test_feature_overview_without_catalog_endpoint(self, connected) -> None:
+        central, mock = connected
+        mock.get(f"{_BASE}/system/ccu", payload=[_LITE_ENTRY])
+        mock.get(f"{_BASE}/interfaces", payload=[])
+        await central.validate_config_and_get_system_information()
+        overview = central.feature_overview.as_dict()
+        assert overview["catalog"] is None
+        assert [state["key"] for state in overview["features"]] == sorted(_LITE_ENTRY["features"])
+        # A 404 settles the catalog: the next refresh does not ask again.
+        assert central._feature_catalog_settled is True
 
     async def test_list_ccus_names_the_addon_and_the_key_anchor(self, mock_daemon: MockDaemon) -> None:
         from openccu_loom_client.compat.aiohomematic.central import list_ccus
@@ -461,6 +555,9 @@ class TestSystemTypeAndFeatures:
             "reason": "addon_not_running",
             "scope": None,
             "addon": "Logic",
+            "delivery": None,
+            "poll_interval_s": None,
+            "unlock": [],
         }
 
 
