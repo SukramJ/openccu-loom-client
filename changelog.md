@@ -1,3 +1,13 @@
+# Version 2026.12.10 (2026-12-16)
+
+- **Wire layer regenerated from openccu-loom v0.119.0** (api 21.6.0, #290).
+  New REST models for the Matter node's diagnostic reports
+  (`DiagnosticReportSummary`, `DiagnosticReportList`, `DiagnosticReport`)
+  and the feature catalog; `DAEMON_API_VERSION` is 21.6.0.
+- **New event `NodeDiagnosticReportEvent`** for the admin-only broadcast
+  `node.diagnostic_report`, with the payload `DiagnosticReportSummary`: the
+  head of a diagnostic report the Matter node kept.
+
 # Version 2026.12.9 (2026-12-15)
 
 - **Wire layer regenerated from openccu-loom v0.118.0** (api 21.3.1, #288).

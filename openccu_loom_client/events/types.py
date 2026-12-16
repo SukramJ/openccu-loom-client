@@ -53,6 +53,7 @@ from openccu_loom_client.wire.ws import (
     DeviceReleasedPayload,
     DeviceRemovedPayload,
     DeviceTriggerPayload,
+    DiagnosticReportSummary,
     ExposureEvent,
     FabricEvent,
     HubConnectivityChangedPayload,
@@ -975,6 +976,21 @@ class NodeSurfaceChangedEvent(LoomEvent):
 
 
 @dataclass(slots=True, kw_only=True)
+class NodeDiagnosticReportEvent(LoomEvent):
+    """
+    The Matter node kept a diagnostic report.
+
+    ``payload`` is the report's head as ``GET /node/diagnostic-reports``
+    lists it; the report itself stays behind the admin-gated
+    ``GET /node/diagnostic-reports/{report}``. The daemon sends this
+    broadcast to admin connections only.
+    """
+
+    payload: DiagnosticReportSummary
+    type_id: ClassVar[str] = "node.diagnostic_report"
+
+
+@dataclass(slots=True, kw_only=True)
 class UnknownLoomEvent(LoomEvent):
     """
     A broadcast whose ``type`` we don't know about (yet).
@@ -1053,6 +1069,7 @@ _EVENT_REGISTRY: Final[dict[str, tuple[Callable[..., LoomEvent], type[BaseModel]
     NodeEndpointsChangedEvent.type_id: (NodeEndpointsChangedEvent, NodeEndpointsChangedPayload),
     NodeExposureChangedEvent.type_id: (NodeExposureChangedEvent, ExposureEvent),
     NodeSurfaceChangedEvent.type_id: (NodeSurfaceChangedEvent, SurfaceChangedEvent),
+    NodeDiagnosticReportEvent.type_id: (NodeDiagnosticReportEvent, DiagnosticReportSummary),
 }
 
 

@@ -643,17 +643,54 @@ class SuitableMembersResponse(BaseModel):
     leftover: list_aliased[SuitableMemberEntry]
 
 
-class CentralFeatureState(BaseModel):
-    available: bool
-    reason: Reason | None = Field(None, description="Why the feature is unavailable; absent when it is available.")
-    scope: str | None = Field(
-        None,
-        description="The credential scope that would grant the feature, when\n`reason` is `missing_scope` (for example `power` or `backup`).\n",
-    )
-    addon: str | None = Field(
-        None,
-        description="The add-on that would provide the feature, when `reason` is\n`addon_not_running`: it is installed on the system but does not\nrun (for example `Logic` on openccu-lite).\n",
-    )
+class Reason1(_TolerantStrEnum):
+    not_supported_by_system = "not_supported_by_system"
+    missing_scope = "missing_scope"
+    not_ready = "not_ready"
+    addon_not_running = "addon_not_running"
+    not_configured = "not_configured"
+    probe_failed = "probe_failed"
+
+
+class FeatureDelivery(_TolerantStrEnum):
+    push = "push"
+    poll = "poll"
+    hybrid = "hybrid"
+    on_demand = "on_demand"
+
+
+class FeatureCatalogCellStatus(_TolerantStrEnum):
+    supported = "supported"
+    unsupported = "unsupported"
+    conditional = "conditional"
+
+
+class SystemVariant(_TolerantStrEnum):
+    ccu = "ccu"
+    openccu = "openccu"
+    openccu_ha_app = "openccu_ha_app"
+    openccu_lite = "openccu_lite"
+
+
+class FeatureRequirement(BaseModel):
+    kind: str = Field(..., description="`system`, `capability`, `addon`, `scope`, `backend` or `config`.")
+    value: str = Field(..., description="The scope, add-on, capability or setting it names.")
+    note: dict[str, str] | None = Field(None, description="Explanation per language (`en`, `de`).")
+
+
+class Paths(BaseModel):
+    name: dict[str, str] | None = None
+
+
+class Variants(BaseModel):
+    name: dict[str, str]
+    note: dict[str, str] | None = None
+    paths: list_aliased[str]
+
+
+class FeatureCatalogCell(BaseModel):
+    status: FeatureCatalogCellStatus
+    requires: list_aliased[FeatureRequirement] | None = None
 
 
 class SystemType(_TolerantStrEnum):
@@ -681,70 +718,6 @@ class Readiness(BaseModel):
     ready: bool = Field(..., description="True once the southbound bring-up has latched complete.")
     interfaces_loaded: int = Field(..., description="Number of interfaces wired so far during device loading.")
     interfaces_total: int = Field(..., description="Total number of configured interfaces to wire.")
-
-
-class SystemCCUEntry(BaseModel):
-    name: str = Field(
-        ...,
-        description="Daemon-local scoping identifier. Equal to `CentralRow.name`\nand to the `central` field in WS / payload envelopes; unique\nper daemon.\n",
-    )
-    host: str
-    available: bool
-    model: str | None = Field(
-        None,
-        description="The system's product family, not a hardware model: `CCU` or\n`OpenCCU` for a `system_type: ccu` central — the two values\nthe daemon reduces the firmware's product name to — and\n`openccu-lite` for an\nopenccu-lite central. Empty until the daemon has read it from\nthe system. A client treats an unknown or empty value as\nunknown, not as one of the families.\n",
-    )
-    version: str | None = None
-    hostname: str | None = None
-    serial: str | None = Field(
-        None,
-        description="The live serial the system reports (last ten characters): it\nnames the hardware, and changes when the central moves to a\nnew box.\n",
-    )
-    key_serial: str | None = Field(
-        None,
-        description="The central's key anchor (ADR 0096, last ten characters): the\nserial every hub, internal and virtual-remote `unique_id` is\nbuilt from. Pinned from the first serial the central resolves\nand kept across a move to new hardware, so it differs from\n`serial` after a move. A client that keyed its setup on the old\n`serial` matches the moved central by this value.\n",
-    )
-    url: AnyUrl | None = None
-    is_ha_app: bool
-    configured_interfaces: list_aliased[str]
-    auth_enabled: bool | None = Field(
-        None,
-        description="Whether the CCU requires authentication on its own\ninterfaces. False both when the CCU runs unauthenticated and\nwhen its firmware does not answer the query — a status-page\nhint, not a security guarantee.\n",
-    )
-    https_redirect_enabled: bool | None = Field(
-        None, description="Whether the CCU redirects plain HTTP to HTTPS. Same caveat as\n`auth_enabled`.\n"
-    )
-    longitude: float | None = Field(
-        None,
-        description="The CCU's astro reference longitude in decimal degrees. Every\nsunrise/sunset time the CCU computes derives from it, so a\nwrong value skews astro schedules silently. Absent while the\nposition is unresolved — never reported as 0, which is a real\ncoordinate.\n",
-    )
-    latitude: float | None = Field(
-        None, description="The CCU's astro reference latitude in decimal degrees. Same\nabsence rule as `longitude`.\n"
-    )
-    timezone: str | None = Field(
-        None,
-        description="The CCU's configured IANA time zone (e.g. `Europe/Berlin`),\nread from its time configuration. Read-only here: it is set on\nthe CCU itself.\n",
-    )
-    recovery_mode_supported: bool | None = Field(
-        None,
-        description="Whether this CCU offers a recovery system\n(`POST .../recovery-mode`). True for OpenCCU\nfirmware, false for a stock CCU3 and while the product is not\nyet known — so a client hides the action rather than offering\none that cannot work. Derived from the `system.recovery_mode`\nentry of `features`.\n",
-    )
-    system_type: SystemType | None = Field(
-        None,
-        description="The kind of system behind the central. `ccu` is a CCU with\nReGaHss and the WebUI JSON-RPC (eQ-3 CCU, OpenCCU,\nRaspberryMatic); `openccu-lite` is a system managed through the\nocculited API. Absent until the central's first bring-up has\nresolved it.\n",
-    )
-    features: dict[str, CentralFeatureState] = Field(
-        ...,
-        description="What the central can do right now, keyed by feature\n(`hub.sysvars`, `hub.programs`, `hub.service_messages`,\n`system.reboot`, `system.backup.create`, `taxonomy.tree`,\n`install_mode`, …). Every known key is present. An unavailable\nfeature carries the reason: the system has no such feature, the\ndaemon's credential lacks the scope that grants it, or the\ncentral has not finished its first bring-up. A client hides an\nunavailable action instead of offering one that fails. Pushed\nlive as the `central.features_changed` WebSocket event.\n",
-    )
-    ccu_interfaces: list_aliased[CcuInterface] | None = Field(
-        None,
-        description="The interface adapters the CCU reports for itself — the\nCCU-side counterpart to `configured_interfaces`. Absent until\nthe first successful connect round; a difference between the\ntwo lists is the interesting signal.\n",
-    )
-    readiness: Readiness = Field(
-        ...,
-        description='Where the central is in its readiness-gated southbound\nbring-up, so the SPA can distinguish "still initializing"\nfrom "offline".\n',
-    )
 
 
 class Status2(_TolerantStrEnum):
@@ -1689,12 +1662,6 @@ class CentralReadinessChangedPayload(BaseModel):
     ready: bool = Field(..., description="True only once southbound bring-up has latched complete (phase == ready).")
     interfaces_loaded: int = Field(..., ge=0)
     interfaces_total: int = Field(..., ge=0)
-
-
-class CentralFeaturesChangedPayload(BaseModel):
-    central: str
-    system_type: SystemType | None = None
-    features: dict[str, CentralFeatureState]
 
 
 class SystemStatusChangedPayload(BaseModel):
@@ -3726,10 +3693,6 @@ class ListLogsResponse(BaseModel):
     records: list_aliased[LogRecord]
 
 
-class ListSystemCCUResponse(BaseModel):
-    entries: list_aliased[SystemCCUEntry]
-
-
 class Event(BaseModel):
     central: str
     component: str
@@ -4189,6 +4152,95 @@ class NodesChangedEvent(BaseModel):
     keys: list_aliased[str]
 
 
+class TruncatedItem(BaseModel):
+    section: str
+    dropped: int
+
+
+class DiagnosticReportSummary(BaseModel):
+    id: str
+    kind: str = Field(
+        ...,
+        description="The operation: pairing, reachability, composition, command, ota, camera, startup; a later go-fabric may add one.",
+    )
+    role: str = Field(..., description="controller, or device for a node's own report.")
+    start: AwareDatetime
+    end: AwareDatetime
+    outcome: str = Field(..., description="succeeded, failed or cancelled.")
+    code: str | None = Field(
+        None,
+        description="The diagnosis's stable code (go-fabric diagreport.Code); absent when nothing needs explaining.",
+    )
+    responsibility: str | None = Field(
+        None, description="Who acts first: user, environment, device, vendor, module, host, open, none."
+    )
+    summary: str | None = Field(
+        None, description="The diagnosis's sentence in English, go-fabric's default text; a page translates by `code`."
+    )
+    trigger: str | None = Field(
+        None,
+        description="Why the report was cut (on-demand, offline, fabric-removed, start, self-test, update-ended, host-failure, session-ended, start-failed); absent for a pairing.",
+    )
+    vendor_id: int | None = Field(None, ge=0, le=65535)
+    product_id: int | None = Field(None, ge=0, le=65535)
+    node_id_hex: str | None = Field(
+        None,
+        description="The peer node: on the controller the commissioned node a reachability, update or camera report is about; on a node the requestor of its own OTA provider. Absent for none.",
+    )
+    fabric_index: int | None = Field(None, description="The fabric the report concerns; absent for none.", ge=1, le=254)
+    endpoint: int | None = Field(None, description="A command report's endpoint.", ge=0, le=65534)
+
+
+class ReportFabric(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    index: int | None = None
+    fabric_id: str | None = None
+    admin_vendor_id: int | None = None
+    root_vendor_id: int | None = None
+    ecosystem: str | None = None
+    own: bool | None = None
+
+
+class ReportHint(BaseModel):
+    id: str = Field(..., description="A guided step's stable id; a page translates by it.")
+    text: str = Field(..., description="The step in English.")
+
+
+class Attr(BaseModel):
+    key: str
+    value: str
+
+
+class ReportSection(BaseModel):
+    source: str
+    title: str
+    attrs: list_aliased[Attr] | None = None
+    text: str | None = None
+
+
+class Error1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    text: str | None = None
+    kinds: list_aliased[str] | None = None
+
+
+class ReportStep(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    number: int
+    sub: int
+    name: str
+    start: AwareDatetime
+    duration_ms: int
+    result: str = Field(..., description="running, succeeded, failed or skipped.")
+    error: Error1 | None = None
+
+
 class Column(BaseModel):
     key: str
     label: str
@@ -4418,6 +4470,24 @@ class NodeDiagnosticEventKind(_TolerantStrEnum):
     icd = "icd"
     ota = "ota"
     camera = "camera"
+
+
+class NodeDiagnoseKind(_TolerantStrEnum):
+    reachability = "reachability"
+    composition = "composition"
+    command = "command"
+    update = "update"
+    startup = "startup"
+
+
+class NodeReportVariant(_TolerantStrEnum):
+    public = "public"
+    full = "full"
+
+
+class NodeReportFormat(_TolerantStrEnum):
+    json = "json"
+    markdown = "markdown"
 
 
 class NodeSessionTransport(_TolerantStrEnum):
@@ -4672,6 +4742,113 @@ class GroupEntry(BaseModel):
     members: list_aliased[GroupMemberEntry]
 
 
+class CentralFeatureState(BaseModel):
+    available: bool
+    reason: Reason1 | None = Field(
+        None,
+        description="Why the feature is unavailable; absent when it is available.\n`not_configured`: the system could offer it, but the daemon's\nconfiguration leaves it off (an opt-in such as\n`sysvar_value_change`, or the values cache that keeps system\nvariable change times). `probe_failed`: it is switched on, but\nthe daemon's probe found the system without it (a CCU without\nthe ValueChange methods).\n",
+    )
+    scope: str | None = Field(
+        None,
+        description="The credential scope that would grant the feature, when\n`reason` is `missing_scope` (for example `power` or `backup`).\n",
+    )
+    addon: str | None = Field(
+        None,
+        description="The add-on that would provide the feature, when `reason` is\n`addon_not_running`: it is installed on the system but does not\nrun (for example `Logic` on openccu-lite).\n",
+    )
+    delivery: FeatureDelivery | None = Field(
+        None,
+        description="How the feature's data reaches the daemon, from the feature\ncatalog: pushed by the system, read on a schedule, pushed\nchanges between scheduled reads (`hybrid`: system variables\nwhile the ValueChange push runs), or an action or read a caller\nstarts. Absent for a key the catalog does not carry.\n",
+    )
+    poll_interval_s: int | None = Field(
+        None,
+        description="Period in seconds of the job that reads the feature's data, for\na `poll` or `hybrid` feature whose job runs on this central.\n",
+    )
+    unlock: list_aliased[FeatureRequirement] | None = Field(
+        None,
+        description="For an unavailable feature: what the feature catalog's cell of\nthe central's own variant requires (a scope, an add-on, a\ncapability of the system, a setting). Absent when the feature\nis available or the variant does not offer it at all; the\ncatalog (`GET /system/feature-catalog`) says which variant\nwould.\n",
+    )
+
+
+class FeatureCatalogEntry(BaseModel):
+    key: str
+    group: str
+    origin: str = Field(
+        ..., description="`loom` for a key this daemon reports, `catalog` for one only the catalog names."
+    )
+    delivery: FeatureDelivery
+    name: dict[str, str]
+    support: dict[str, FeatureCatalogCell] = Field(..., description="One cell per `<variant>/<path>`.")
+
+
+class SystemCCUEntry(BaseModel):
+    name: str = Field(
+        ...,
+        description="Daemon-local scoping identifier. Equal to `CentralRow.name`\nand to the `central` field in WS / payload envelopes; unique\nper daemon.\n",
+    )
+    host: str
+    available: bool
+    model: str | None = Field(
+        None,
+        description="The system's product family, not a hardware model: `CCU` or\n`OpenCCU` for a `system_type: ccu` central — the two values\nthe daemon reduces the firmware's product name to — and\n`openccu-lite` for an\nopenccu-lite central. Empty until the daemon has read it from\nthe system. A client treats an unknown or empty value as\nunknown, not as one of the families.\n",
+    )
+    version: str | None = None
+    hostname: str | None = None
+    serial: str | None = Field(
+        None,
+        description="The live serial the system reports (last ten characters): it\nnames the hardware, and changes when the central moves to a\nnew box.\n",
+    )
+    key_serial: str | None = Field(
+        None,
+        description="The central's key anchor (ADR 0096, last ten characters): the\nserial every hub, internal and virtual-remote `unique_id` is\nbuilt from. Pinned from the first serial the central resolves\nand kept across a move to new hardware, so it differs from\n`serial` after a move. A client that keyed its setup on the old\n`serial` matches the moved central by this value.\n",
+    )
+    url: AnyUrl | None = None
+    is_ha_app: bool
+    configured_interfaces: list_aliased[str]
+    auth_enabled: bool | None = Field(
+        None,
+        description="Whether the CCU requires authentication on its own\ninterfaces. False both when the CCU runs unauthenticated and\nwhen its firmware does not answer the query — a status-page\nhint, not a security guarantee.\n",
+    )
+    https_redirect_enabled: bool | None = Field(
+        None, description="Whether the CCU redirects plain HTTP to HTTPS. Same caveat as\n`auth_enabled`.\n"
+    )
+    longitude: float | None = Field(
+        None,
+        description="The CCU's astro reference longitude in decimal degrees. Every\nsunrise/sunset time the CCU computes derives from it, so a\nwrong value skews astro schedules silently. Absent while the\nposition is unresolved — never reported as 0, which is a real\ncoordinate.\n",
+    )
+    latitude: float | None = Field(
+        None, description="The CCU's astro reference latitude in decimal degrees. Same\nabsence rule as `longitude`.\n"
+    )
+    timezone: str | None = Field(
+        None,
+        description="The CCU's configured IANA time zone (e.g. `Europe/Berlin`),\nread from its time configuration. Read-only here: it is set on\nthe CCU itself.\n",
+    )
+    recovery_mode_supported: bool | None = Field(
+        None,
+        description="Whether this CCU offers a recovery system\n(`POST .../recovery-mode`). True for OpenCCU\nfirmware, false for a stock CCU3 and while the product is not\nyet known — so a client hides the action rather than offering\none that cannot work. Derived from the `system.recovery_mode`\nentry of `features`.\n",
+    )
+    system_type: SystemType | None = Field(
+        None,
+        description="The kind of system behind the central. `ccu` is a CCU with\nReGaHss and the WebUI JSON-RPC (eQ-3 CCU, OpenCCU,\nRaspberryMatic); `openccu-lite` is a system managed through the\nocculited API. Absent until the central's first bring-up has\nresolved it.\n",
+    )
+    variant: SystemVariant | None = Field(
+        None,
+        description="The feature catalog's column the central belongs to: a stock\nCCU or debmatic, OpenCCU, OpenCCU as a Home Assistant app, or\nopenccu-lite (see `GET /system/feature-catalog`). Absent until\nthe product is resolved.\n",
+    )
+    features: dict[str, CentralFeatureState] = Field(
+        ...,
+        description="What the central can do right now, keyed by feature\n(`hub.sysvars`, `hub.programs`, `hub.service_messages`,\n`system.reboot`, `system.backup.create`, `taxonomy.tree`,\n`install_mode`, …). Every known key is present. An unavailable\nfeature carries the reason: the system has no such feature, the\ndaemon's credential lacks the scope that grants it, or the\ncentral has not finished its first bring-up. A client hides an\nunavailable action instead of offering one that fails. Pushed\nlive as the `central.features_changed` WebSocket event.\n",
+    )
+    ccu_interfaces: list_aliased[CcuInterface] | None = Field(
+        None,
+        description="The interface adapters the CCU reports for itself — the\nCCU-side counterpart to `configured_interfaces`. Absent until\nthe first successful connect round; a difference between the\ntwo lists is the interesting signal.\n",
+    )
+    readiness: Readiness = Field(
+        ...,
+        description='Where the central is in its readiness-gated southbound\nbring-up, so the SPA can distinguish "still initializing"\nfrom "offline".\n',
+    )
+
+
 class TaxonomyEnum(BaseModel):
     id: str = Field(..., description="The enum id, for example `room` or `function`.")
     names: dict[str, str] | None = Field(None, description="The enum's display name per language tag.")
@@ -4889,6 +5066,15 @@ class UnIgnoreCandidateModel(BaseModel):
     )
     channels: list_aliased[UnIgnoreCandidateChannel]
     device_count: int
+
+
+class CentralFeaturesChangedPayload(BaseModel):
+    central: str
+    system_type: SystemType | None = None
+    variant: SystemVariant | None = Field(
+        None, description="The central's feature catalog column, as on `/system/ccu`."
+    )
+    features: dict[str, CentralFeatureState]
 
 
 class AlarmReadinessChangedPayload(BaseModel):
@@ -5246,6 +5432,10 @@ class ListSchedulesResponse(BaseModel):
     items: list_aliased[ScheduleDeviceSummary]
 
 
+class ListSystemCCUResponse(BaseModel):
+    entries: list_aliased[SystemCCUEntry]
+
+
 class Pairing(BaseModel):
     discriminator: int | None = Field(
         None, description="Only for a window this handler opened on fresh credentials; the codes carry it."
@@ -5391,6 +5581,56 @@ class NodeConfig(BaseModel):
 
 class DiagnosticEventList(BaseModel):
     events: list_aliased[DiagnosticEvent]
+
+
+class DiagnoseRequest(BaseModel):
+    kind: NodeDiagnoseKind
+    node_id_hex: str | None = Field(
+        None,
+        description="The controller's commissioned node (reachability, update; required there); on a node, with fabric_index, the requestor of its own OTA provider (update).",
+        pattern="^[0-9A-Fa-f]{1,16}$",
+    )
+    fabric_index: int | None = Field(
+        None,
+        description="A node's reachability report's fabric (required there), and the fabric of an update's requestor.",
+        ge=1,
+        le=254,
+    )
+    endpoint: int | None = Field(
+        None, description="A node's command report's endpoint (required there).", ge=0, le=65534
+    )
+    since: AwareDatetime | None = Field(
+        None,
+        description="A node's command report: only the requests since then (the time the user acted); absent is the whole record.",
+    )
+
+
+class DiagnosticReportList(BaseModel):
+    reports: list_aliased[DiagnosticReportSummary] = Field(..., description="Newest first.")
+
+
+class ReportDiagnosis(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    code: str | None = None
+    responsibility: str | None = None
+    shared: str | None = Field(None, description="Who shares the responsibility, when someone does.")
+    summary: str | None = None
+    steps: list_aliased[ReportHint] | None = None
+    evidence: list_aliased[str] | None = None
+    likely: bool | None = Field(
+        None, description="The verdict rests on a correlation the signal does not prove: likely, never certain."
+    )
+
+
+class ReportFinding(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    probe: str
+    ok: bool
+    diagnosis: ReportDiagnosis | None = None
 
 
 class Verdict1(BaseModel):
@@ -5595,6 +5835,16 @@ class GroupCentralEntry(BaseModel):
     groups: list_aliased[GroupEntry]
 
 
+class FeatureCatalog(BaseModel):
+    schema_version: int
+    paths: dict[str, Paths] = Field(..., description="Access paths (`direct`, `loom`) with their names.")
+    variants: dict[str, Variants] = Field(
+        ...,
+        description="System variants (`ccu`, `openccu`, `openccu_ha_app`,\n`openccu_lite`, `ccu_jack`, `homegear`) with their names, an\noptional note and the paths each is reachable on.\n",
+    )
+    features: list_aliased[FeatureCatalogEntry]
+
+
 class TaxonomyCentral(BaseModel):
     central: str
     revision: int = Field(..., description="The source's revision counter; 0 for a system without one (a CCU).")
@@ -5740,6 +5990,10 @@ class Status5(BaseModel):
         None,
         description="True when admin rights take the host's admin secret (0.18.0, Options.AdminSecret): the page asks the user for it and sends it in `X-Fabric-UI-Token`; `admin` says whether this request carried it. Absent otherwise.",
     )
+    issue_url: str | None = Field(
+        None,
+        description='Where the host files an issue about a diagnostic report (0.24.0, Options.IssueURL): a URL in which `{title}` and `{body}` stand for the URL-encoded title and text; the page offers "Open issue" only with it. Absent when the host names none.',
+    )
     node_registry: bool | None = Field(
         None,
         description="Whether the host keeps a node registry (0.6.0): `POST /nodes` creates a node and a `managed` node can be renamed and deleted. Absent without one.",
@@ -5790,6 +6044,34 @@ class TopologyGraph(BaseModel):
     family: NodeTopologyFamily
     nodes: list_aliased[TopologyNode]
     edges: list_aliased[TopologyEdge]
+
+
+class DiagnosticReport(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    schema_: str = Field(
+        ...,
+        alias="schema",
+        description="go-fabric.diagreport/v1; a reader that finds another value does not read the report as this one.",
+    )
+    kind: str
+    variant: NodeReportVariant
+    id: str
+    role: str
+    start: AwareDatetime
+    end: AwareDatetime
+    outcome: str
+    error: str | None = None
+    diagnosis: ReportDiagnosis
+    steps: list_aliased[ReportStep] | None
+    findings: list_aliased[ReportFinding] | None = None
+    fabrics: list_aliased[ReportFabric] | None = None
+    sections: list_aliased[ReportSection] | None = None
+    compact: bool | None = Field(
+        None, description="The messages and the log were dropped: a successful attempt is kept so."
+    )
+    truncated: list_aliased[TruncatedItem] | None = None
 
 
 class SurfaceEffective(BaseModel):
