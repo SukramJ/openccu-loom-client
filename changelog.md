@@ -1,3 +1,32 @@
+# Version 2026.12.11 (2026-12-17)
+
+- **Diagnoses on the compat central** (openccu-loom ADR 0098, #293). The
+  compat central now keeps the daemon's open diagnoses as
+  openccu-data's backend-neutral `DiagnosisObject`, readable as
+  `central.diagnoses`, keyed by `key`.
+  - It loads `GET /diagnoses` at start, after every reconnect of the
+    event stream and after every re-bootstrap, and applies
+    `diagnosis.changed` on top.
+  - A snapshot is authoritative. A key missing from it counts as cleared,
+    so a broadcast missed while disconnected heals on the next snapshot.
+  - Every change is published on aiohomematic's bus as a
+    `DiagnosesChangedEvent` with the changes and the whole open set after
+    them. A consumer reconciles against that set (ADR 0098 point 2).
+  - A daemon without the endpoint leaves the set empty.
+  - The client carries no text: texts come from openccu-data's catalogue.
+- **Wire layer regenerated from openccu-loom api 21.7.0.** New models
+  `Diagnosis`, `DiagnosisList`, `DiagnosisScope` and the enums
+  `DiagnosisSeverity`, `DiagnosisResponsibility`, `DiagnosisState`,
+  `LivenessOutcome`.
+- **New event `DiagnosisChangedEvent`** for the broadcast
+  `diagnosis.changed` (topic `system.{central}.diagnoses`), with the
+  payload `Diagnosis`.
+- **New `DiagnosticsOperations.list_diagnoses(central=)`** for
+  `GET /diagnoses`.
+- **New dependency `openccu-data` 2026.12.4** (MIT, stdlib only), for the
+  diagnosis object and its open set. It is pinned in `requirements.txt` and
+  has a floor in `pyproject.toml`.
+
 # Version 2026.12.10 (2026-12-16)
 
 - **Wire layer regenerated from openccu-loom v0.119.0** (api 21.6.0, #290).

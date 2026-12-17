@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from openccu_loom_client.operations._base import _OperationsBase
-from openccu_loom_client.wire.rest import AuditEntry, MQTTReloadResponse, ValuesCacheStats
+from openccu_loom_client.wire.rest import AuditEntry, Diagnosis, DiagnosisList, MQTTReloadResponse, ValuesCacheStats
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -237,6 +237,20 @@ class DiagnosticsOperations(_OperationsBase):
         """
         payload = await self._transport.request(method="GET", path="/incidents")
         return payload if isinstance(payload, list) else []
+
+    async def list_diagnoses(self, *, central: str | None = None) -> list[Diagnosis]:
+        """
+        Return the open diagnoses, optionally of one central only.
+
+        Wire: ``GET /diagnoses`` (daemon api 21.7.0, ADR 0098). This is the
+        open set a consumer reconciles against; the ``diagnosis.changed``
+        broadcast signals each change. A daemon that predates the endpoint
+        answers 404, which surfaces as :class:`LoomNotFoundError`.
+        """
+        payload = await self._transport.request(
+            method="GET", path="/diagnoses", params={"central": central} if central else None
+        )
+        return DiagnosisList.model_validate(payload or {"items": []}).items
 
     async def get_metrics(self) -> bytes:
         """Prometheus metrics (text exposition). Wire: ``GET /metrics``."""

@@ -58,6 +58,7 @@
     "GET /devices/{}/links",
     "GET /devices/{}/paramsets/{}",
     "GET /devices/{}/schedule",
+    "GET /diagnoses",
     "GET /diagnostics",
     "GET /diagnostics/capture",
     "GET /diagnostics/capture/{}",

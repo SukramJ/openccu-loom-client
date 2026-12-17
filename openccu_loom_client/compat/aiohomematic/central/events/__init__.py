@@ -16,10 +16,13 @@ keep working.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, ClassVar, Final
+
+from openccu_data.diagnosis import DiagnosisObject
 
 from openccu_loom_client.compat.aiohomematic._upstream import Event as AioEvent, SystemInformation
 from openccu_loom_client.events import (
@@ -151,6 +154,33 @@ class SystemInformationChangedEvent(AioEvent):
         return self.central_name
 
 
+@dataclass(frozen=True, slots=True)
+class DiagnosesChangedEvent(AioEvent):
+    """
+    The open diagnoses of a central changed (openccu-loom ADR 0098).
+
+    Key is central_name.
+
+    ``changes`` lists what moved, each as the backend-neutral
+    :class:`~openccu_data.diagnosis.DiagnosisObject`: an open object for a
+    diagnosis that opened or changed its code, a ``cleared`` one for a
+    diagnosis that ended. ``open`` is the whole open set after the changes,
+    keyed by ``key``. A consumer reconciles against ``open``, never against
+    one change (ADR 0098 point 2). The same set is readable at any time as
+    the central's ``diagnoses``. aiohomematic has no such event yet.
+    """
+
+    timestamp: datetime
+    central_name: str
+    changes: tuple[DiagnosisObject, ...]
+    open: Mapping[str, DiagnosisObject]
+
+    @property
+    def key(self) -> str:
+        """Key identifier for this event."""
+        return self.central_name
+
+
 __all__: Final = [
     # General
     "CentralStateChangedEvent",
@@ -161,6 +191,7 @@ __all__: Final = [
     "DeviceLifecycleEventType",
     "DeviceRemovedEvent",
     "DeviceTriggerEvent",
+    "DiagnosesChangedEvent",
     "EventBus",
     "Kind",
     "LoomEvent",
