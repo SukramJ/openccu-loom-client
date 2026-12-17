@@ -53,6 +53,7 @@ from openccu_loom_client.wire.ws import (
     DeviceReleasedPayload,
     DeviceRemovedPayload,
     DeviceTriggerPayload,
+    Diagnosis,
     DiagnosticReportSummary,
     ExposureEvent,
     FabricEvent,
@@ -371,6 +372,26 @@ class HubServiceMessageCountChangedEvent(LoomEvent):
         """Default the routing key to the payload's central name."""
         if self.event_key is None:
             self.event_key = self.payload.central
+
+
+@dataclass(slots=True, kw_only=True)
+class DiagnosisChangedEvent(LoomEvent):
+    """
+    A diagnosis of a central opened, changed its code, or cleared (daemon api 21.7.0, ADR 0098).
+
+    The payload is the diagnosis itself; ``state`` is ``cleared`` when the
+    condition ended. A consumer reconciles against the open set of
+    ``GET /diagnoses``, not against one broadcast: this event only tells it
+    that the set moved.
+    """
+
+    payload: Diagnosis
+    type_id: ClassVar[str] = "diagnosis.changed"
+
+    def __post_init__(self) -> None:
+        """Default the routing key to the diagnosed central's name."""
+        if self.event_key is None:
+            self.event_key = self.payload.scope.central
 
 
 @dataclass(slots=True, kw_only=True)
@@ -1027,6 +1048,7 @@ _EVENT_REGISTRY: Final[dict[str, tuple[Callable[..., LoomEvent], type[BaseModel]
     HubAlarmMessageCountChangedEvent.type_id: (HubAlarmMessageCountChangedEvent, HubCountChangedPayload),
     HubServiceMessageCountChangedEvent.type_id: (HubServiceMessageCountChangedEvent, HubCountChangedPayload),
     HubInboxChangedEvent.type_id: (HubInboxChangedEvent, HubCountChangedPayload),
+    DiagnosisChangedEvent.type_id: (DiagnosisChangedEvent, Diagnosis),
     HubMetricsChangedEvent.type_id: (HubMetricsChangedEvent, HubMetricChangedPayload),
     HubConnectivityChangedEvent.type_id: (HubConnectivityChangedEvent, HubConnectivityChangedPayload),
     HubSystemUpdateChangedEvent.type_id: (HubSystemUpdateChangedEvent, HubSystemUpdateChangedPayload),

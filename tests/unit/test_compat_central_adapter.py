@@ -2287,6 +2287,7 @@ class TestRebootstrapKeepsIdentity:
         monkeypatch.setattr(adapter, "_bootstrap_custom_data_points", _noop)
         monkeypatch.setattr(adapter.hub_coordinator, "fetch_hub_singleton_data", _noop)
         monkeypatch.setattr(adapter._held_devices, "sync", _noop)
+        monkeypatch.setattr(adapter._diagnoses, "sync", _noop)
         adapter._state = CentralState.Running
 
         seen: list[tuple[Any, ...]] = []
