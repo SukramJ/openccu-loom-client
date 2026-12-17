@@ -593,6 +593,13 @@ class InternalCustomID(_TolerantStrMixinEnum):
     ManuTemp = "cid_manu_temp"
 
 
+class LivenessOutcome(_TolerantStrMixinEnum):
+    LivenessNoAnswer = "no_answer"
+    LivenessNotServing = "not_serving"
+    LivenessServing = "serving"
+    LivenessUnsupported = "unsupported"
+
+
 class Manufacturer(_TolerantStrMixinEnum):
     EQ3 = "eQ-3"
     HB = "Homebrew"

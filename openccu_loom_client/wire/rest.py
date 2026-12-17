@@ -2136,6 +2136,33 @@ class DeviceAvailabilityChangedPayload(BaseModel):
     available: bool
 
 
+class DiagnosisSeverity(_TolerantStrEnum):
+    warning = "warning"
+    error = "error"
+    critical = "critical"
+
+
+class DiagnosisResponsibility(_TolerantStrEnum):
+    user = "user"
+    environment = "environment"
+    ccu = "ccu"
+    device = "device"
+    loom = "loom"
+    open = "open"
+    none = "none"
+
+
+class DiagnosisState(_TolerantStrEnum):
+    open = "open"
+    cleared = "cleared"
+
+
+class DiagnosisScope(BaseModel):
+    central: str
+    interface_id: str | None = Field(None, description="The interface a code about one interface names.")
+    device: str | None = Field(None, description="The device a code about one device names.")
+
+
 class DeviceRefreshedPayload(BaseModel):
     central: str
     interface_id: str
@@ -5165,6 +5192,28 @@ class HubDataPoints(BaseModel):
     install_mode: list_aliased[HubInstallModeDataPoint] | None = None
 
 
+class Diagnosis(BaseModel):
+    key: str = Field(..., description="Identifies the condition, stable across code changes for as long as it holds.")
+    code: str = Field(..., description="Catalogue code, such as `ccu-unreachable`.")
+    parent: list_aliased[str] = Field(
+        ...,
+        description="Ancestor chain of `code`, nearest first; a client that does not know `code` shows the nearest ancestor it knows.",
+    )
+    kind: str = Field(..., description="Diagnosis kind, such as `ccu-reachability`.")
+    severity: DiagnosisSeverity
+    responsibility: DiagnosisResponsibility
+    shared: list_aliased[str] = Field(..., description="Further responsibilities that may be involved.")
+    likely: bool = Field(..., description="The verdict is inferred; the daemon could not observe the cause directly.")
+    scope: DiagnosisScope
+    placeholders: dict[str, str] = Field(
+        ...,
+        description="Values of the placeholders the catalogue texts of `code` take; a value the daemon could not determine is absent.",
+    )
+    report_id: str | None = Field(None, description="The report that proves the diagnosis, when there is one.")
+    state: DiagnosisState
+    since: AwareDatetime = Field(..., description="When the condition opened with this code, RFC 3339 UTC.")
+
+
 class EditorComponentManifest(BaseModel):
     module_url: str = Field(
         ...,
@@ -5886,6 +5935,10 @@ class UnIgnoreCandidateGroup(BaseModel):
     models: list_aliased[UnIgnoreCandidateModel]
     device_count: int = Field(..., description="distinct devices carrying the parameter")
     channel_count: int = Field(..., description="distinct (model, channel) pairs")
+
+
+class DiagnosisList(BaseModel):
+    items: list_aliased[Diagnosis]
 
 
 class CentralProbeResult(BaseModel):
