@@ -21,6 +21,7 @@ import pytest
 
 from openccu_loom_client.compat.aiohomematic.central.events import DiagnosesChangedEvent
 from openccu_loom_client.events import ConnectionStateChangedEvent, DiagnosisChangedEvent
+from openccu_loom_client.exceptions import LoomHttpError
 from openccu_loom_client.wire.rest import Diagnosis, WsEnvelopeKind as Kind
 from tests.helpers import MockDaemon
 from tests.unit.test_compat_central_adapter import _BASE, _INFO, _LITE_ENTRY, _make_config, _wait_for
@@ -206,3 +207,60 @@ class TestReconnect:
             assert _codes(central) == {"a": "ccu-unreachable"}
         finally:
             await central.stop()
+
+
+class TestPublicReport:
+    """The report an open diagnosis names is readable from the central, in its public variant only."""
+
+    _REPORT_ID = "r-20261219-2"
+    _PUBLIC = {
+        "schema": "openccu-loom.report/v1",
+        "id": _REPORT_ID,
+        "kind": "ccu-reachability",
+        "variant": "public",
+        "scope": {"central": "home"},
+        "trigger": "diagnosis",
+        "start": "2026-12-19T08:00:00Z",
+        "end": "2026-12-19T08:10:00Z",
+        "outcome": "failed",
+        "module": {"version": "0.121.0", "go_version": "go1.27.4", "os": "linux", "arch": "arm64"},
+        "backend": {
+            "system_type": "ccu",
+            "host": "host-1a2b",
+            "interfaces": [{"id": "home-HmIP-RF", "type": "HmIP-RF", "transport": "xmlrpc", "tls": False}],
+        },
+        "topology": {
+            "listeners": [{"protocol": "xmlrpc", "bound": True}],
+            "advertised_host_source": "override",
+            "allow_list": True,
+            "deployment": "docker",
+        },
+        "steps": [],
+        "calls": [],
+        "log": [],
+        "findings": [],
+    }
+
+    async def test_asks_for_the_public_json(self, mock_daemon: MockDaemon, monkeypatch) -> None:
+        mock_daemon.get(f"{_BASE}/diagnostic-reports/{self._REPORT_ID}", payload=self._PUBLIC)
+        central, _ = await _started(mock_daemon=mock_daemon, monkeypatch=monkeypatch, snapshots=[[_wire("a")]])
+        try:
+            report = await central.get_public_diagnostic_report(report_id=self._REPORT_ID)
+        finally:
+            await central.stop()
+
+        [sent] = [r for r in mock_daemon.requests if r.path == f"{_BASE}/diagnostic-reports/{self._REPORT_ID}"]
+        assert sent.query == {"variant": "public", "format": "json"}
+        assert (report.id, report.variant.value, report.salt) == (self._REPORT_ID, "public", None)
+
+    async def test_a_report_the_daemon_no_longer_holds_raises_its_404(
+        self, mock_daemon: MockDaemon, monkeypatch
+    ) -> None:
+        mock_daemon.get(f"{_BASE}/diagnostic-reports/{self._REPORT_ID}", status=404, payload={"title": "not found"})
+        central, _ = await _started(mock_daemon=mock_daemon, monkeypatch=monkeypatch, snapshots=[[_wire("a")]])
+        try:
+            with pytest.raises(LoomHttpError) as raised:
+                await central.get_public_diagnostic_report(report_id=self._REPORT_ID)
+        finally:
+            await central.stop()
+        assert raised.value.status == 404
