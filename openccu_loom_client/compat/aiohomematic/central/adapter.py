@@ -636,6 +636,10 @@ def _to_aio_incident(*, payload: dict[str, Any]) -> dict[str, Any]:
     come from daemon API 16.4.0 on and stay ``None`` before it. The daemon
     folds its details and journal excerpt into one ``detail`` text, so it goes
     into ``context`` next to ``component`` rather than into ``journal_excerpt``.
+    From daemon API 21.14.0 on the journal records the opening and clearing
+    of diagnoses: ``code`` (the openccu-data catalogue code) and
+    ``report_id`` (the CCU diagnostic report that proves it) go into
+    ``context`` too, since aiohomematic's record has no key for either.
     """
     return {
         "incident_id": payload.get("id"),
@@ -644,7 +648,7 @@ def _to_aio_incident(*, payload: dict[str, Any]) -> dict[str, Any]:
         "severity": payload.get("severity"),
         "interface_id": payload.get("interface_id"),
         "message": payload.get("summary"),
-        "context": {key: payload[key] for key in ("component", "detail") if payload.get(key)},
+        "context": {key: payload[key] for key in ("component", "detail", "code", "report_id") if payload.get(key)},
         "journal_excerpt": [],
     }
 

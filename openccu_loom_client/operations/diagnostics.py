@@ -6,8 +6,9 @@ Diagnostics + observability REST operations.
 
 Covers the admin diagnostics surface: per-subsystem log-level
 overrides, log backfill, RAM-buffered capture, the RPC-session
-recorder, incidents, Prometheus metrics, the persistent VALUES-cache
-admin, the MQTT-stack reload, and the audit ledger.
+recorder, incidents, diagnoses and the CCU diagnostic reports,
+Prometheus metrics, the persistent VALUES-cache admin, the MQTT-stack
+reload, and the audit ledger.
 
 Most of these endpoints carry free-form JSON bodies in the daemon's
 OpenAPI (``additionalProperties: true``), so they are typed as
@@ -23,9 +24,23 @@ Binary archive downloads use :meth:`HttpTransport.request_bytes`.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from openccu_loom_client.operations._base import _OperationsBase
-from openccu_loom_client.wire.rest import AuditEntry, Diagnosis, DiagnosisList, MQTTReloadResponse, ValuesCacheStats
+from openccu_loom_client.wire.rest import (
+    AuditEntry,
+    CCUReport,
+    CCUReportCutRequest,
+    CCUReportFormat,
+    CCUReportHead,
+    CCUReportKind,
+    CCUReportList,
+    CCUReportVariant,
+    Diagnosis,
+    DiagnosisList,
+    MQTTReloadResponse,
+    ValuesCacheStats,
+)
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -251,6 +266,90 @@ class DiagnosticsOperations(_OperationsBase):
             method="GET", path="/diagnoses", params={"central": central} if central else None
         )
         return DiagnosisList.model_validate(payload or {"items": []}).items
+
+    # ---- CCU diagnostic reports (daemon api 21.8.0, ADR 0098) ----
+
+    async def list_ccu_reports(
+        self, *, central: str | None = None, kind: str | None = None, code: str | None = None
+    ) -> list[CCUReportHead]:
+        """
+        Return the heads of the CCU diagnostic reports the daemon keeps, newest first.
+
+        Wire: ``GET /diagnostic-reports``. Each filter narrows the list when
+        set: ``central``, ``kind`` (``ccu-reachability``, ``command``) and
+        ``code``, the catalogue code of the report's diagnosis. The report
+        behind an open diagnosis is ``pinned``. Matter reports are a separate
+        list on the daemon (``GET /node/diagnostic-reports``).
+        """
+        params = {key: value for key, value in (("central", central), ("kind", kind), ("code", code)) if value}
+        payload = await self._transport.request(method="GET", path="/diagnostic-reports", params=params or None)
+        return CCUReportList.model_validate(payload or {"items": []}).items
+
+    async def cut_ccu_report(
+        self,
+        *,
+        central: str,
+        kind: CCUReportKind | None = None,
+        interface_id: str | None = None,
+        address: str | None = None,
+        window_seconds: int | None = None,
+    ) -> CCUReport:
+        """
+        Cut a CCU diagnostic report now and return it, full variant.
+
+        Wire: ``POST /diagnostic-reports``. ``kind`` ``ccu-reachability``
+        (the daemon's default) reports the central's rolling record, of one
+        interface when ``interface_id`` is set. ``command`` (daemon api
+        21.10.0) needs ``address`` and reports every write to that device or
+        channel within ``window_seconds`` (600 when absent). The daemon keeps
+        the report but pins nothing; it answers 400 for a command cut without
+        an address, 404 for a central or interface it does not run. Not
+        retried: every call cuts a new report.
+        """
+        request = CCUReportCutRequest(
+            central=central, kind=kind, interface_id=interface_id, address=address, window_seconds=window_seconds
+        )
+        payload = await self._transport.request(
+            method="POST",
+            path="/diagnostic-reports",
+            json_body=request.model_dump(mode="json", by_alias=True, exclude_none=True),
+        )
+        return CCUReport.model_validate(payload)
+
+    async def get_ccu_report(self, *, report_id: str, variant: CCUReportVariant = CCUReportVariant.public) -> CCUReport:
+        """
+        Return one kept CCU diagnostic report as JSON.
+
+        Wire: ``GET /diagnostic-reports/{report}?variant=…&format=json``.
+        ``public`` (the default here, as on the daemon) replaces every
+        identifier by a salted token and omits the salt, fit for a public
+        issue; ``full`` is the report as recorded, with every identifier. A
+        report id the daemon does not keep raises :class:`LoomNotFoundError`.
+        """
+        payload = await self._transport.request(
+            method="GET",
+            path=f"/diagnostic-reports/{quote(report_id, safe='')}",
+            params={"variant": variant.value, "format": CCUReportFormat.json.value},
+        )
+        return CCUReport.model_validate(payload)
+
+    async def get_ccu_report_markdown(
+        self, *, report_id: str, variant: CCUReportVariant = CCUReportVariant.public
+    ) -> str:
+        """
+        Return one kept CCU diagnostic report as the daemon's Markdown issue text.
+
+        Wire: ``GET /diagnostic-reports/{report}?variant=…&format=markdown``.
+        The daemon renders the diagnosis, its steps and evidence first, then
+        the probes, context and timeline, with the calls and the log folded.
+        ``variant`` as in :meth:`get_ccu_report`.
+        """
+        body = await self._transport.request_bytes(
+            method="GET",
+            path=f"/diagnostic-reports/{quote(report_id, safe='')}",
+            params={"variant": variant.value, "format": CCUReportFormat.markdown.value},
+        )
+        return body.decode("utf-8")
 
     async def get_metrics(self) -> bytes:
         """Prometheus metrics (text exposition). Wire: ``GET /metrics``."""

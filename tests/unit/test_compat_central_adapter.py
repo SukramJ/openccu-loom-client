@@ -1945,6 +1945,26 @@ class TestIntegrationDashboardSurface:
         incidents = await store.get_incidents_by_interface(interface_id="home-HmIP-RF")
         assert [i.to_dict() for i in incidents] == [{**self._HMIP_AIO, "type": None, "interface_id": None}]
 
+    async def test_a_diagnosis_row_keeps_its_code_and_report_in_the_context(self) -> None:
+        """From daemon API 21.14.0 on a row names the diagnosis code and the report that proves it."""
+        opened = {
+            "id": "4",
+            "when": "2026-12-19T08:00:00Z",
+            "component": "home/home-HmIP-RF",
+            "severity": "error",
+            "summary": "diagnosis opened",
+            "type": "diagnosis_opened",
+            "interface_id": "home-HmIP-RF",
+            "code": "callback-unreachable-from-ccu",
+            "report_id": "r-20261219-1",
+        }
+        [row] = await self._store(opened).get_recent_incidents(limit=1)
+        assert row["context"] == {
+            "component": "home/home-HmIP-RF",
+            "code": "callback-unreachable-from-ccu",
+            "report_id": "r-20261219-1",
+        }
+
     async def test_diagnostics_summarise_the_array(self) -> None:
         """
         HA's diagnostics download stores this dict; the panel reads the counts from it.

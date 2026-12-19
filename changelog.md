@@ -40,6 +40,20 @@
     WebSocket commands `incidents.list`, `incidents.get` and
     `incidents.clear`. The client called none of them. `GET` and
     `DELETE /incidents` stay.
+- **New operations for the CCU diagnostic reports** (openccu-loom ADR 0098) on `DiagnosticsOperations`:
+  - `list_ccu_reports(central=, kind=, code=)` for
+    `GET /diagnostic-reports`, the kept report heads newest first.
+  - `cut_ccu_report(...)` for `POST /diagnostic-reports`, with `central`,
+    `kind`, `interface_id`, `address` and `window_seconds`. It cuts a
+    report now, kind `ccu-reachability` or `command`, and returns the full
+    variant.
+  - `get_ccu_report(report_id=, variant=)` and
+    `get_ccu_report_markdown(report_id=, variant=)` for
+    `GET /diagnostic-reports/{report}`, as JSON or as the daemon's Markdown
+    issue text. `public` is the default variant, as on the daemon.
+- **Compat incidents keep the diagnosis code and the report id.** A
+  journal row's `code` and `report_id` go into the record's `context`,
+  next to `component` and `detail`.
 - **The compat `const` no longer re-exports `IntegrationIssueType` and
   `IntegrationIssueSeverity`.** The daemon dropped both enums. Nothing in
   the compat layer used them; Home Assistant imports them from
