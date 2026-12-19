@@ -62,8 +62,6 @@ _HOMEMATICIP_LOCAL_IMPORTS: list[tuple[str, list[str]]] = [
             "HubValueType",
             "IDENTIFIER_SEPARATOR",
             "IP_ANY_V4",
-            "IntegrationIssueSeverity",
-            "IntegrationIssueType",
             "Interface",
             "Manufacturer",
             "OptionalSettings",
