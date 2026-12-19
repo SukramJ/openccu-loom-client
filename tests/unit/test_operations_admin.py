@@ -29,7 +29,7 @@ from openccu_loom_client.operations import (
 from openccu_loom_client.operations.devices import DevicesOperations
 from openccu_loom_client.transport import HttpTransport
 from openccu_loom_client.wire import DAEMON_API_VERSION
-from openccu_loom_client.wire.rest import StartupCaptureConfigWrite
+from openccu_loom_client.wire.rest import CCUReportKind, CCUReportVariant, StartupCaptureConfigWrite
 from tests.helpers import MockDaemon
 
 _INFO = {
@@ -186,6 +186,96 @@ class TestDiagnosticsOperations:
         t, mock = http
         mock.get("/api/v1/incidents", payload={})
         assert await DiagnosticsOperations(transport=t).list_incidents() == []
+
+    # A CCU report's head and its full body as the daemon's contract
+    # (CCUReportHead, CCUReport) requires them; optional sections left out.
+    _REPORT_HEAD = {
+        "id": "r-20261219-1",
+        "kind": "ccu-reachability",
+        "scope": {"central": "home", "interface_id": "home-HmIP-RF"},
+        "trigger": "offline",
+        "start": "2026-12-19T08:00:00Z",
+        "end": "2026-12-19T08:05:00Z",
+        "outcome": "failed",
+        "code": "callback-unreachable-from-ccu",
+        "pinned": True,
+    }
+    _REPORT = {
+        "schema": "openccu-loom.report/v1",
+        "id": "r-20261219-2",
+        "kind": "command",
+        "variant": "full",
+        "scope": {"central": "home"},
+        "trigger": "on-demand",
+        "start": "2026-12-19T08:00:00Z",
+        "end": "2026-12-19T08:10:00Z",
+        "outcome": "succeeded",
+        "module": {"version": "0.121.0", "go_version": "go1.27.4", "os": "linux", "arch": "arm64"},
+        "backend": {
+            "system_type": "ccu",
+            "host": "ccu.local",
+            "interfaces": [{"id": "home-HmIP-RF", "type": "HmIP-RF", "transport": "xmlrpc", "tls": False}],
+        },
+        "topology": {
+            "listeners": [{"protocol": "xmlrpc", "bound": True}],
+            "advertised_host_source": "override",
+            "allow_list": True,
+            "deployment": "docker",
+        },
+        "steps": [],
+        "calls": [],
+        "log": [],
+        "findings": [],
+        "salt": "c0ffee",
+    }
+
+    async def test_list_ccu_reports_sends_only_the_set_filters(self, http) -> None:
+        t, mock = http
+        mock.get("/api/v1/diagnostic-reports", payload={"items": [self._REPORT_HEAD]})
+        heads = await DiagnosticsOperations(transport=t).list_ccu_reports(
+            central="home", code="callback-unreachable-from-ccu"
+        )
+        assert mock.requests[-1].query == {"central": "home", "code": "callback-unreachable-from-ccu"}
+        assert [(h.id, h.code, h.pinned) for h in heads] == [("r-20261219-1", "callback-unreachable-from-ccu", True)]
+
+    async def test_list_ccu_reports_unfiltered(self, http) -> None:
+        t, mock = http
+        mock.get("/api/v1/diagnostic-reports", payload={"items": []})
+        assert await DiagnosticsOperations(transport=t).list_ccu_reports() == []
+        assert mock.requests[-1].query == {}
+
+    async def test_cut_ccu_report_posts_only_the_set_fields(self, http) -> None:
+        """A field left out stays out of the body, so the daemon applies its own default (600 s window)."""
+        t, mock = http
+        mock.post("/api/v1/diagnostic-reports", payload=self._REPORT)
+        report = await DiagnosticsOperations(transport=t).cut_ccu_report(
+            central="home", kind=CCUReportKind.command, address="00021BE9957782:4"
+        )
+        sent = mock.requests[-1]
+        assert sent.method == "POST"
+        assert sent.json() == {"central": "home", "kind": "command", "address": "00021BE9957782:4"}
+        assert (report.id, report.kind, report.salt) == ("r-20261219-2", "command", "c0ffee")
+
+    async def test_get_ccu_report_asks_for_json_in_the_public_variant_by_default(self, http) -> None:
+        t, mock = http
+        mock.get("/api/v1/diagnostic-reports/r-20261219-2", payload=self._REPORT)
+        report = await DiagnosticsOperations(transport=t).get_ccu_report(report_id="r-20261219-2")
+        assert mock.requests[-1].query == {"variant": "public", "format": "json"}
+        assert report.schema_.value == "openccu-loom.report/v1"
+
+    async def test_get_ccu_report_markdown_returns_the_text(self, http) -> None:
+        t, mock = http
+        text = "# Diagnose: Rückruf nicht erreichbar\n"
+        mock.get(
+            "/api/v1/diagnostic-reports/r-20261219-2",
+            body=text.encode("utf-8"),
+            content_type="text/markdown",
+        )
+        got = await DiagnosticsOperations(transport=t).get_ccu_report_markdown(
+            report_id="r-20261219-2", variant=CCUReportVariant.full
+        )
+        assert mock.requests[-1].query == {"variant": "full", "format": "markdown"}
+        assert got == text
 
 
 class TestBackupOperations:
