@@ -27,6 +27,24 @@
   diagnosis object and its open set. It is pinned in `requirements.txt` and
   has a floor in `pyproject.toml`.
 
+- **Wire layer regenerated from openccu-loom api 21.15.0** (wsapi 3.0).
+  - New models for the CCU diagnostic reports (`GET /diagnostic-reports`,
+    `GET /diagnostic-reports/{report}`): `CCUReport`, `CCUReportHead`,
+    `CCUReportList`, `CCUReportCutRequest` and their parts, plus the enums
+    `Surface` and `AvailabilityCause`.
+  - `Incident` gains `code` and `report_id`: the journal records the
+    opening and clearing of diagnoses. `IncidentType` now holds only
+    `diagnosis_opened` and `diagnosis_cleared`.
+  - Removed by the daemon: the `issues` field of the system status, the
+    enums `IntegrationIssueType` and `IntegrationIssueSeverity`, and the
+    WebSocket commands `incidents.list`, `incidents.get` and
+    `incidents.clear`. The client called none of them. `GET` and
+    `DELETE /incidents` stay.
+- **The compat `const` no longer re-exports `IntegrationIssueType` and
+  `IntegrationIssueSeverity`.** The daemon dropped both enums. Nothing in
+  the compat layer used them; Home Assistant imports them from
+  aiohomematic itself.
+
 # Version 2026.12.10 (2026-12-16)
 
 - **Wire layer regenerated from openccu-loom v0.119.0** (api 21.6.0, #290).

@@ -102,6 +102,12 @@ class AlarmZoneState(_TolerantStrMixinEnum):
     Triggered = "triggered"
 
 
+class AvailabilityCause(_TolerantStrMixinEnum):
+    Device = "device"
+    DeviceData = "device-data"
+    Interface = "interface"
+
+
 class Backend(_TolerantStrMixinEnum):
     CCU = "CCU"
     GoDevCCU = "GoDevCCU"
@@ -548,35 +554,8 @@ class IncidentSeverity(_TolerantStrMixinEnum):
 
 
 class IncidentType(_TolerantStrMixinEnum):
-    AuthFailure = "auth_failure"
-    CallbackTimeout = "callback_timeout"
-    CircuitBreakerOpen = "circuit_breaker_open"
-    CircuitBreakerRecovered = "circuit_breaker_recovered"
-    CircuitBreakerTripped = "circuit_breaker_tripped"
-    ConfigError = "config_error"
-    ConnectionLost = "connection_lost"
-    DeviceProfileMiss = "device_profile_miss"
-    ParamsetInconsistency = "paramset_inconsistency"
-    ParamsetPatch = "paramset_patch"
-    PingPongMismatch = "pingpong_mismatch"
-    PingPongMismatchHigh = "pingpong_mismatch_high"
-    PingPongUnknownHigh = "pingpong_unknown_high"
-    RPCError = "rpc_error"
-    RPCFault = "rpc_fault"
-    RecoveryFailed = "recovery_failed"
-    RetryExhausted = "retry_exhausted"
-
-
-class IntegrationIssueSeverity(_TolerantStrMixinEnum):
-    Error = "error"
-    Warning = "warning"
-
-
-class IntegrationIssueType(_TolerantStrMixinEnum):
-    FetchDataFailed = "fetch_data_failed"
-    IncompleteDeviceData = "incomplete_device_data"
-    ParamsetInconsistent = "paramset_inconsistency"
-    PingPongMismatch = "ping_pong_mismatch"
+    DiagnosisCleared = "diagnosis_cleared"
+    DiagnosisOpened = "diagnosis_opened"
 
 
 class Interface(_TolerantStrMixinEnum):
@@ -1080,6 +1059,16 @@ class SourceOfDeviceCreation(_TolerantStrMixinEnum):
     Manual = "MANUAL"
     New = "NEW"
     Refresh = "REFRESH"
+
+
+class Surface(_TolerantStrMixinEnum):
+    Daemon = "daemon"
+    MCP = "mcp"
+    MQTT = "mqtt"
+    Matter = "matter"
+    REST = "rest"
+    Unknown = "unknown"
+    WebSocket = "websocket"
 
 
 class SystemEventType(_TolerantStrMixinEnum):
