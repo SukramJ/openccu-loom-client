@@ -116,7 +116,7 @@ from openccu_loom_client.events import (
 )
 from openccu_loom_client.exceptions import BaseLoomException, LoomForbiddenError, LoomHttpError, LoomNotFoundError
 from openccu_loom_client.wire.enums import CentralState, DataPointCategory
-from openccu_loom_client.wire.rest import BackupEntry, FeatureCatalog, SystemCCUEntry
+from openccu_loom_client.wire.rest import BackupEntry, CCUReport, CCUReportVariant, FeatureCatalog, SystemCCUEntry
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
@@ -1436,6 +1436,20 @@ class LoomCentralAdapter:
         as a ``DiagnosesChangedEvent``. aiohomematic has no such accessor yet.
         """
         return self._diagnoses.open
+
+    async def get_public_diagnostic_report(self, *, report_id: str) -> CCUReport:
+        """
+        Return one CCU diagnostic report in its public variant (openccu-loom ADR 0098).
+
+        ``report_id`` is the ``report_id`` of an open diagnosis in
+        :attr:`diagnoses`. The public variant replaces every identifier by a
+        salted token and carries no salt, so it may go into a diagnostics
+        download a user attaches to a public issue; the full variant is not
+        offered here for that reason. A report the daemon no longer holds
+        raises :class:`~openccu_loom_client.exceptions.LoomHttpError` with
+        status 404. aiohomematic has no reports.
+        """
+        return await self._client.diagnostics.get_ccu_report(report_id=report_id, variant=CCUReportVariant.public)
 
     @property
     def model(self) -> str:

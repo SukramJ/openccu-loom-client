@@ -13,6 +13,7 @@
   "event_bus",
   "events",
   "feature_overview",
+  "get_public_diagnostic_report",
   "health",
   "hub_coordinator",
   "json_rpc_client",

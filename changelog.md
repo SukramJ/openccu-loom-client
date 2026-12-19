@@ -1,3 +1,14 @@
+# Version 2026.12.12 (unreleased)
+
+- **The public variant of a CCU diagnostic report on the compat central**
+  (openccu-loom ADR 0098). `central.get_public_diagnostic_report(report_id=)`
+  reads `GET /diagnostic-reports/{report}?variant=public&format=json` for the
+  `report_id` of an open diagnosis in `central.diagnoses`, so a consumer's
+  diagnostics download can carry the evidence without reaching into the
+  client. Only the public variant is offered: every identifier is a salted
+  token and the salt is left out. A report the daemon no longer holds raises
+  `LoomHttpError` with status 404. Read by homematicip_local#1462.
+
 # Version 2026.12.11 (2026-12-17)
 
 - **Diagnoses on the compat central** (openccu-loom ADR 0098, #293). The
