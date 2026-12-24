@@ -1,4 +1,4 @@
-# Version 2026.12.13 (unreleased)
+# Version 2026.12.13 (2026-12-24)
 
 - **Fix: forcing a device's availability takes effect.**
   `Device.set_forced_availability()` searched the value for `TRUE` / `FALSE`,
@@ -14,8 +14,10 @@
   type `AVAILABILITY_CHANGED`, so homematicip_local fires
   `homematic.device_availability` on this backend too, which its "Reactivate"
   and "Persistent notification" blueprints listen to.
+- **Dependencies:** aiohomematic 2026.12.12 and openccu-data 2026.12.8, both as
+  the pin in `requirements.txt` and as the floor in `pyproject.toml`.
 
-# Version 2026.12.12 (unreleased)
+# Version 2026.12.12 (2026-12-19)
 
 - **The public variant of a CCU diagnostic report on the compat central**
   (openccu-loom ADR 0098). `central.get_public_diagnostic_report(report_id=)`
