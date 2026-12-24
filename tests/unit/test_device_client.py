@@ -16,6 +16,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from aiohomematic.const import ForcedDeviceAvailability
 import pytest
 
 from openccu_loom_client.exceptions import LoomUpstreamUnavailableError
@@ -421,21 +422,22 @@ class TestDeviceForcedAvailability:
         device = store.get_device(address="VCU1")
         assert device is not None
         assert device.available is False
-        device.set_forced_availability(forced_availability=SimpleNamespace(value="FORCE_TRUE"))
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
         assert device.available is True
 
     def test_force_false_overrides_available(self) -> None:
         store = _store_with(device=_device(address="VCU1", available=True), channels=[])
         device = store.get_device(address="VCU1")
         assert device is not None
-        device.set_forced_availability(forced_availability="FORCE_FALSE")
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_FALSE)
         assert device.available is False
 
     def test_not_set_falls_back_to_summary(self) -> None:
         store = _store_with(device=_device(address="VCU1", available=True), channels=[])
         device = store.get_device(address="VCU1")
         assert device is not None
-        device.set_forced_availability(forced_availability="NOT_SET")
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_FALSE)
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.NOT_SET)
         assert device.available is True
 
 

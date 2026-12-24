@@ -23,6 +23,7 @@ from aiohomematic.const import (
     CentralState,
     DataPointCategory as AioDataPointCategory,
     DeviceTriggerEventType,
+    ForcedDeviceAvailability,
     ParamsetKey,
 )
 
@@ -1642,6 +1643,20 @@ class TestRefreshBridge:
         )
         await looper.block_till_done()
         assert sorted(seen) == ["loom_vcu1_1", "loom_vcu1_1_level"]
+
+        # A forced override changes ``available`` without any daemon push, so
+        # it has to reach the same entities on its own.
+        seen.clear()
+        device = store.get_device(address="VCU1")
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
+        await looper.block_till_done()
+        assert sorted(seen) == ["loom_vcu1_1", "loom_vcu1_1_level"]
+
+        # Setting the same override again changes nothing and stays silent.
+        seen.clear()
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
+        await looper.block_till_done()
+        assert seen == []
 
 
 class TestEventBridge:

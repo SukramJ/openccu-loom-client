@@ -223,6 +223,9 @@ class LoomStore:
         # factory that wraps an event data point in aiohomematic's event twin
         # (``Device.generic_events``). ``None`` = the bare client has no events.
         self._generic_event_factory: Callable[..., Any] | None = None
+        # Called with a device address when its availability override changes;
+        # the refresh bridge installs it. ``None`` = nobody renders entities.
+        self._availability_forced_listener: Callable[[str], None] | None = None
         # Per-device week-profile data points (the compat layer's
         # ``WeekProfileDp`` / ``ClimateWeekProfileDp``), registered by the
         # adapter at bootstrap so the base :class:`Device` can expose them.
@@ -1213,6 +1216,15 @@ class LoomStore:
         if device.summary.available == payload.available:
             return
         device._update_summary(summary=device.summary.model_copy(update={"available": payload.available}))
+
+    def set_availability_forced_listener(self, *, listener: Callable[[str], None] | None) -> None:
+        """Install the callback told which device's availability override changed."""
+        self._availability_forced_listener = listener
+
+    def notify_availability_forced(self, *, address: str) -> None:
+        """Report a changed availability override to the installed listener."""
+        if self._availability_forced_listener is not None:
+            self._availability_forced_listener(address)
 
     def apply_device_refreshed(self, *, payload: DeviceRefreshedPayload) -> None:
         """

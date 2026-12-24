@@ -1,3 +1,13 @@
+# Version 2026.12.13 (unreleased)
+
+- **Fix: forcing a device's availability takes effect.**
+  `Device.set_forced_availability()` searched the value for `TRUE` / `FALSE`,
+  but aiohomematic's `ForcedDeviceAvailability` carries `forced_available` and
+  `forced_not_available`, so homematicip_local's
+  `force_device_availability` action did nothing on this backend. The
+  override is now compared against the enum values, and a change is announced
+  to the device's entities, which otherwise would not render it.
+
 # Version 2026.12.12 (unreleased)
 
 - **The public variant of a CCU diagnostic report on the compat central**

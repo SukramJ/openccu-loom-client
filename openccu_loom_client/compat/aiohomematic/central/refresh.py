@@ -35,7 +35,7 @@ consuming the original typed events without an ``event_key`` filter.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -325,21 +325,28 @@ def _wire_availability(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
     by the daemon-supplied canonical ``unique_id`` each summary carries.
     (The store flip itself rides the wire→store bridge; this fan-out is
     ordering-independent because the pinged entities re-read the store.)
+
+    ``Device.set_forced_availability`` changes ``available`` locally, without
+    a push, and gets the same fan-out through the store's listener.
     """
 
-    async def on_availability(event: LoomDeviceAvailabilityChangedEvent) -> None:
-        address = event.payload.device_address
+    def pings(*, address: str, timestamp: datetime) -> Iterator[DataPointStateChangedEvent]:
         for channel in store.channels_of(address=address):
             for dp in store.data_points_of(address=address, channel=channel.number):
-                await ha_bus.publish(
-                    event=DataPointStateChangedEvent(timestamp=event.ts, unique_id=dp.summary.unique_id, new_value=None)
-                )
+                yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=dp.summary.unique_id, new_value=None)
         for cdp in store.custom_data_points_of(address=address):
-            await ha_bus.publish(
-                event=DataPointStateChangedEvent(timestamp=event.ts, unique_id=cdp.summary.unique_id, new_value=None)
-            )
+            yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=cdp.summary.unique_id, new_value=None)
+
+    async def on_availability(event: LoomDeviceAvailabilityChangedEvent) -> None:
+        for ping in pings(address=event.payload.device_address, timestamp=event.ts):
+            await ha_bus.publish(event=ping)
+
+    def on_availability_forced(address: str) -> None:  # kwonly: disable
+        for ping in pings(address=address, timestamp=datetime.now(tz=UTC)):
+            ha_bus.publish_sync(event=ping)
 
     group.subscribe(event_type=LoomDeviceAvailabilityChangedEvent, handler=on_availability)
+    store.set_availability_forced_listener(listener=on_availability_forced)
 
 
 def _wire_alarm_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEventBus) -> None:
