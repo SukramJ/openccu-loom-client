@@ -49,6 +49,7 @@ from openccu_loom_client.operations.custom_data_points import CustomDataPointsOp
 from openccu_loom_client.operations.datapoints import DataPointsOperations
 from openccu_loom_client.operations.devices import DevicesOperations
 from openccu_loom_client.operations.hub import HubOperations
+from openccu_loom_client.wire.enums import ForcedDeviceAvailability
 from openccu_loom_client.wire.rest import (
     AlarmArmAccepted,
     AlarmMotionResetResult,
@@ -223,9 +224,9 @@ class LoomStore:
         # factory that wraps an event data point in aiohomematic's event twin
         # (``Device.generic_events``). ``None`` = the bare client has no events.
         self._generic_event_factory: Callable[..., Any] | None = None
-        # Called with a device address when its availability override changes;
-        # the refresh bridge installs it. ``None`` = nobody renders entities.
-        self._availability_forced_listener: Callable[[str], None] | None = None
+        # Called when a device's availability override changes; the refresh
+        # bridge installs it. ``None`` = nobody renders entities.
+        self._availability_forced_listener: Callable[[Device, bool], None] | None = None
         # Per-device week-profile data points (the compat layer's
         # ``WeekProfileDp`` / ``ClimateWeekProfileDp``), registered by the
         # adapter at bootstrap so the base :class:`Device` can expose them.
@@ -1217,14 +1218,25 @@ class LoomStore:
             return
         device._update_summary(summary=device.summary.model_copy(update={"available": payload.available}))
 
-    def set_availability_forced_listener(self, *, listener: Callable[[str], None] | None) -> None:
-        """Install the callback told which device's availability override changed."""
+    def set_availability_forced_listener(self, *, listener: Callable[[Device, bool], None] | None) -> None:
+        """
+        Install the callback told that a device's availability override changed.
+
+        Called as ``listener(device, changed)``; ``changed`` says whether
+        :attr:`Device.available` moved with it.
+        """
         self._availability_forced_listener = listener
 
-    def notify_availability_forced(self, *, address: str) -> None:
+    def notify_availability_forced(self, *, device: Device, changed: bool) -> None:
         """Report a changed availability override to the installed listener."""
         if self._availability_forced_listener is not None:
-            self._availability_forced_listener(address)
+            self._availability_forced_listener(device, changed)
+
+    def clear_forced_availability(self, *, interface_id: str | None = None) -> None:
+        """Drop the availability overrides of one interface's devices, or of all devices."""
+        for device in tuple(self._devices.values()):
+            if interface_id is None or device.interface_id == interface_id:
+                device.set_forced_availability(forced_availability=ForcedDeviceAvailability.NotSet)
 
     def apply_device_refreshed(self, *, payload: DeviceRefreshedPayload) -> None:
         """

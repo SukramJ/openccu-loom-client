@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from aiohomematic.central.events import EventBus as AioEventBus
+from aiohomematic.const import ForcedDeviceAvailability
 import pytest
 
 from openccu_loom_client import BasicAuth, BearerAuth, BoxIngressConfig, LoomConfig, NoAuth
@@ -153,6 +154,23 @@ class TestDegradedGrace:
 
         await central._on_connection_state_changed(_conn_event(connected=True))
         assert central._state is CentralState.Running
+
+    async def test_recovery_ends_a_forced_availability(self) -> None:
+        """An interface's connection change may have gone unseen while the stream was down."""
+        from tests.unit.test_parity_round5 import _adapter_for, _store_with_device
+
+        store = _store_with_device(address="VCU1", model="HmIP-eTRV-2", name="Heizung", channels=[])
+        device = store.get_device(address="VCU1")
+        assert device is not None
+        device._update_summary(summary=device.summary.model_copy(update={"available": False}))
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
+        central = _adapter_for(store)
+        central._state = CentralState.Running
+
+        await central._apply_connection_state(connected=False)
+        assert device.available is True
+        await central._apply_connection_state(connected=True)
+        assert device.available is False
 
     async def test_stop_cancels_a_pending_report(self, monkeypatch) -> None:
         monkeypatch.setattr(adapter_module, "_DEGRADED_GRACE_SECONDS", 0.05)
@@ -2337,10 +2355,13 @@ class TestRebootstrapKeepsIdentity:
             dp.register()  # what HA does when it spawns the entity
         extras_before = {dp.unique_id: dp for dp in adapter._extra_data_points}
 
+        device._update_summary(summary=device.summary.model_copy(update={"available": False}))
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
         client_rewalk()
         await adapter._on_store_rebootstrapped()
         await adapter._looper.block_till_done()
 
+        assert device.available is False, "the lost replay may have held the interface's connection change"
         assert "failed" not in caplog.text
         assert len(seen) == 1, f"second pass announced {[dp.unique_id for dp in seen[1]]}"
         assert len(adapter._extra_data_points) == len(extras_before)

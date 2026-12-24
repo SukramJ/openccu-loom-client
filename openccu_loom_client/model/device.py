@@ -443,12 +443,14 @@ class Device:
         pin the value, ``NOT_SET`` clears the override. Takes aiohomematic's
         ``ForcedDeviceAvailability`` or the wire enum: both are strings with
         the same values. No daemon push follows, so the store is told, which
-        lets the device's entities render the change.
+        lets the device's entities render the change and announces it when
+        :attr:`available` moved.
         """
         if self._forced_availability == forced_availability:
             return
+        was_available = self.available
         self._forced_availability = forced_availability
-        self._store.notify_availability_forced(address=self.address)
+        self._store.notify_availability_forced(device=self, changed=self.available != was_available)
 
     async def reload_device_config(self) -> None:
         """Re-pull this device's paramset descriptions and master values from the CCU."""

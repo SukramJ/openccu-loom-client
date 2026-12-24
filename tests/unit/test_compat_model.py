@@ -27,6 +27,7 @@ from aiohomematic.const import (
     ParamsetKey,
 )
 
+from openccu_loom_client.bridge import bind_ws_events_to_store
 from openccu_loom_client.compat.aiohomematic.central import CentralConfig
 from openccu_loom_client.compat.aiohomematic.central.adapter import _HubCoordinator
 from openccu_loom_client.compat.aiohomematic.central.refresh import install_refresh_bridge
@@ -1625,6 +1626,36 @@ class TestRefreshBridge:
             cdps=[_cdp(name="cover", category="cover", kind="cover_blind", unique_id="loom_vcu1_1")],
         )
         looper, ha_bus, seen = self._ha_setup()
+        lifecycle: list[DeviceLifecycleEvent] = []
+        ha_bus.create_subscription_group(name="lifecycle").subscribe(
+            event_type=DeviceLifecycleEvent,
+            event_key=None,
+            handler=lambda *, event: lifecycle.append(event),
+        )
+
+        def announced() -> list[bool]:
+            """Drain the lifecycle events and return the availability each one reports for VCU1."""
+            assert all(event.event_type is DeviceLifecycleEventType.AVAILABILITY_CHANGED for event in lifecycle)
+            assert all(event.device_names == ("Shutter",) for event in lifecycle)
+            changes = [change for event in lifecycle for change in event.availability_changes]
+            lifecycle.clear()
+            assert all(address == "VCU1" for address, _ in changes)
+            return [available for _, available in changes]
+
+        async def interface_reports(*, interface_id: str, reachable: bool) -> None:
+            await bus.publish(
+                event=HubConnectivityChangedEvent(
+                    seq=10,
+                    kind=Kind.change,
+                    ts="2026-05-24T08:00:00Z",
+                    payload=HubConnectivityChangedPayload(
+                        central="home", interface_id=interface_id, reachable=reachable
+                    ),
+                )
+            )
+            await looper.block_till_done()
+
+        bind_ws_events_to_store(bus=bus, store=store, group=group)
         install_refresh_bridge(group=group, store=store, ha_bus=ha_bus, central_name="home")
         await bus.publish(
             event=DeviceAvailabilityChangedEvent(
@@ -1644,6 +1675,8 @@ class TestRefreshBridge:
         await looper.block_till_done()
         assert sorted(seen) == ["loom_vcu1_1", "loom_vcu1_1_level"]
 
+        assert announced() == [False]
+
         # A forced override changes ``available`` without any daemon push, so
         # it has to reach the same entities on its own.
         seen.clear()
@@ -1652,11 +1685,25 @@ class TestRefreshBridge:
         await looper.block_till_done()
         assert sorted(seen) == ["loom_vcu1_1", "loom_vcu1_1_level"]
 
+        assert announced() == [True]
+
         # Setting the same override again changes nothing and stays silent.
         seen.clear()
         device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
         await looper.block_till_done()
         assert seen == []
+        assert announced() == []
+
+        # Another interface's connection says nothing about this device.
+        await interface_reports(interface_id="home-BidCos-RF", reachable=True)
+        assert device.available is True
+        assert announced() == []
+
+        # Its own interface reconnecting hands the device back to the daemon.
+        await interface_reports(interface_id="home:HmIP-RF", reachable=True)
+        assert device.available is False
+        assert sorted(seen) == ["loom_vcu1_1", "loom_vcu1_1_level"]
+        assert announced() == [False]
 
 
 class TestEventBridge:
