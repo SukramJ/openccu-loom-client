@@ -15,7 +15,7 @@ from openccu_loom_client.exceptions import LoomValidationError
 from openccu_loom_client.model.device_client import DeviceClient
 from openccu_loom_client.operations.devices import DevicesOperations
 from openccu_loom_client.operations.links import LinksOperations
-from openccu_loom_client.wire.enums import DataPointUsage
+from openccu_loom_client.wire.enums import DataPointUsage, ForcedDeviceAvailability
 from openccu_loom_client.wire.rest import DeviceAvailability, DeviceFirmware, DeviceSummary, TaxonomyAssignment
 
 # The daemon's "never observed" marker for the availability timestamps
@@ -111,7 +111,7 @@ class Device:
         self._firmware: DeviceFirmware | None = None
         self._availability: DeviceAvailability | None = None
         self._client: DeviceClient | None = None
-        self._forced_availability: Any = None
+        self._forced_availability: str = ForcedDeviceAvailability.NotSet
 
     # ---- raw view ----
 
@@ -188,12 +188,10 @@ class Device:
     @property
     def available(self) -> bool:
         """Return whether the device is currently available (honouring a forced override)."""
-        if self._forced_availability is not None:
-            forced = str(getattr(self._forced_availability, "value", self._forced_availability)).upper()
-            if "FALSE" in forced:
-                return False
-            if "TRUE" in forced:
-                return True
+        if self._forced_availability == ForcedDeviceAvailability.ForceTrue:
+            return True
+        if self._forced_availability == ForcedDeviceAvailability.ForceFalse:
+            return False
         return self._summary.available
 
     @property
@@ -436,15 +434,23 @@ class Device:
             self._client = DeviceClient(transport=transport, device_address=self.address)
         return self._client
 
-    def set_forced_availability(self, *, forced_availability: Any) -> None:
+    def set_forced_availability(self, *, forced_availability: str) -> None:
         """
         Force the device's reported availability (aiohomematic parity).
 
         The daemon owns the measured availability, so this only overrides
         the locally reported :attr:`available`; ``FORCE_TRUE`` / ``FORCE_FALSE``
-        pin the value, anything else (``NOT_SET``) clears the override.
+        pin the value, ``NOT_SET`` clears the override. Takes aiohomematic's
+        ``ForcedDeviceAvailability`` or the wire enum: both are strings with
+        the same values. No daemon push follows, so the store is told, which
+        lets the device's entities render the change and announces it when
+        :attr:`available` moved.
         """
+        if self._forced_availability == forced_availability:
+            return
+        was_available = self.available
         self._forced_availability = forced_availability
+        self._store.notify_availability_forced(device=self, changed=self.available != was_available)
 
     async def reload_device_config(self) -> None:
         """Re-pull this device's paramset descriptions and master values from the CCU."""

@@ -1726,6 +1726,8 @@ class LoomCentralAdapter:
             return
         _LOGGER.info("central %s: store re-bootstrapped — rebuilding the compat model", self._name)
         try:
+            # The lost replay may have held an interface's connection change.
+            self._client.store.clear_forced_availability()
             await self._bootstrap_hub_catalogue()
             await self.hub_coordinator.fetch_hub_singleton_data()
             await self._bootstrap_custom_data_points()
@@ -1811,6 +1813,9 @@ class LoomCentralAdapter:
             new_state,
             "connected" if connected else "disconnected",
         )
+        if connected:
+            # A connection change of an interface may have gone unseen meanwhile.
+            self._client.store.clear_forced_availability()
         # The daemon-connection sensor mirrors the same fact, and a killed
         # daemon sends no daemon_status.changed to move it — this is the only
         # thing that does.

@@ -1,3 +1,20 @@
+# Version 2026.12.13 (unreleased)
+
+- **Fix: forcing a device's availability takes effect.**
+  `Device.set_forced_availability()` searched the value for `TRUE` / `FALSE`,
+  but aiohomematic's `ForcedDeviceAvailability` carries `forced_available` and
+  `forced_not_available`, so homematicip_local's
+  `force_device_availability` action did nothing on this backend. The
+  override is now compared against the enum values, and a change is announced
+  to the device's entities, which otherwise would not render it. As with
+  aiohomematic, the override ends when the connection of the device's
+  interface changes, and also when the event stream to the daemon recovers.
+- **Availability changes reach the compat bus as `DeviceLifecycleEvent`.**
+  `device.availability_changed` and a forced availability are published with
+  type `AVAILABILITY_CHANGED`, so homematicip_local fires
+  `homematic.device_availability` on this backend too, which its "Reactivate"
+  and "Persistent notification" blueprints listen to.
+
 # Version 2026.12.12 (unreleased)
 
 - **The public variant of a CCU diagnostic report on the compat central**
