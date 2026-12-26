@@ -477,13 +477,18 @@ class Role(_TolerantStrEnum):
 
 class PairingAsk(BaseModel):
     app: str = Field(..., description="Short app id (letters, digits, `. _ -`, ≤48 chars).")
-    app_version: str | None = None
-    instance: str | None = Field(None, description="Which installation of the app, e.g. a hostname.")
+    app_version: str | None = Field(None, description="Cut after 32 characters.")
+    instance: str | None = Field(
+        None, description="Which installation of the app, e.g. a hostname. Cut after 64 characters."
+    )
     name: str | None = Field(
-        None, description="Human-readable name the admin card shows; defaults to app (+ instance)."
+        None,
+        description="Human-readable name the admin card shows; defaults to app (+ instance). Cut after 64 characters.",
     )
     role: Role = Field(..., description="The role the token shall carry. `admin` is never pairable.")
-    purpose: str | None = Field(None, description="One sentence the administrator reads next to the request.")
+    purpose: str | None = Field(
+        None, description="One sentence the administrator reads next to the request. Cut after 200 characters."
+    )
     commit: str = Field(
         ..., description="Hex SHA-256 of the client's random nonce (≥16 bytes), revealed with the first poll."
     )
@@ -1081,7 +1086,7 @@ class SetValueRequest(BaseModel):
 class WebhookValueRequest(BaseModel):
     central: str | None = Field(
         None,
-        description="Optional CCU name. Device addresses are globally unique, so the\nwriter resolves the owning CCU from `address`; `central` is\ninformational.\n",
+        description="Optional CCU name. Without it the write goes to the first CCU\nthat holds `address`. With it the write goes to that CCU, and\n400 is answered when the CCU is unknown or does not hold the\ndevice.\n",
     )
     address: str = Field(..., description='Channel address, e.g. "0001D3C99C1234:1".')
     parameter: str = Field(..., description='Wire parameter name, e.g. "STATE" or "LEVEL".')
@@ -1424,6 +1429,11 @@ class ChannelLockRequest(BaseModel):
     )
 
 
+class InterfacePairing(_TolerantStrEnum):
+    window = "window"
+    search = "search"
+
+
 class InterfaceState(BaseModel):
     id: str
     name: str
@@ -1432,6 +1442,7 @@ class InterfaceState(BaseModel):
     central_id: str | None = None
     host: str | None = None
     note: str | None = None
+    pairing: InterfacePairing | None = None
     duty_cycle: int | None = Field(
         None,
         description="Transmit duty cycle in percent (0..100) for BidCos radio\ninterfaces, sourced from the CCU's listBidcosInterfaces poll.\nAbsent when unknown or when the interface carries no BidCos\ngateway (e.g. HmIP-RF, covered by device-level DUTY_CYCLE\ndata points).\n",
@@ -1881,11 +1892,11 @@ class AlarmPanelEntity(BaseModel):
     master: bool | None = None
     code_arm_required: bool = Field(
         ...,
-        description="Effective per-zone code requirement for arming: the zone's\ncode policy AND an applicable enabled pin code exists —\nexactly the requirement the daemon enforces, so a client\nprompts for a code precisely when one is needed. The master\naggregate carries `true` when any member zone requires one.\n",
+        description="Effective per-zone code requirement for arming: the zone's\ncode policy AND an applicable enabled pin code exists —\nexactly the requirement the daemon enforces, so a client\nprompts for a code precisely when one is needed. The master\naggregate carries `true` when any member zone requires one.\nIt speaks of a disarmed zone. Changing the mode of a zone that\nis not disarmed needs what `code_disarm_required` says as well,\nfor a source without a login of its own (MQTT, a CCU system\nvariable, the MCP server).\n",
     )
     code_disarm_required: bool = Field(
         ...,
-        description="Effective per-zone code requirement for disarming; same\nderivation and master aggregation as `code_arm_required`.\n",
+        description="Effective per-zone code requirement for disarming, and for\nchanging the mode of a zone that is not disarmed; same\nderivation and master aggregation as `code_arm_required`.\n",
     )
 
 
@@ -3468,7 +3479,8 @@ class AlarmZoneStatus(BaseModel):
         None, description="Sensor ids currently bypassed for the active/pending arm."
     )
     incident: Incident1 | None = Field(
-        None, description="The zone's open incident, present only while `state` is `triggered`."
+        None,
+        description="The zone's open incident, present only while `state` is `triggered`. While an intrusion and a hazard or panic incident are both open it is the intrusion, so the id can change while the zone stays `triggered`; `silenced` is true once every incident shown is silenced.",
     )
     countdown: Countdown | None = Field(
         None, description="A running exit/entry delay countdown, present only while one is active."
@@ -3525,7 +3537,7 @@ class AlarmCode(BaseModel):
     kind: Kind5 = Field(..., description="Code class.")
     duress: bool | None = Field(
         None,
-        description="A PIN that disarms normally but fires a silent duress alarm. Only meaningful for the pin kind.\n",
+        description="A PIN that disarms normally but fires a silent duress alarm. Only the pin kind takes it; a request that sets it for another kind is refused with 422.\n",
     )
     perms: AlarmCodePerms
     zones: list_aliased[str] | None = Field(None, description="Restrict to these zone ids; empty means every zone.")
@@ -3546,7 +3558,7 @@ class AlarmCodeRequest(BaseModel):
     pin: str | None = Field(
         None, description="Cleartext code, write-only, for the pin kind. Omitted on update to keep the existing hash.\n"
     )
-    duress: bool | None = None
+    duress: bool | None = Field(None, description="See `AlarmCode.duress`: for the pin kind only, 422 otherwise.\n")
     perms: AlarmCodePerms
     zones: list_aliased[str] | None = None
     binding: Any | None = Field(None, description="Engine-owned hardware-binding document (keypad_slot / remote_key).")
@@ -3872,7 +3884,7 @@ class DetermineParameterRequest(BaseModel):
 class DetermineParameterResponse(BaseModel):
     value: Any = Field(
         ...,
-        description="The determined value. Type follows the parameter's\ndeclared TYPE (bool / number / string); null when the\nbackend does not support the operation (e.g. CUxD).\n",
+        description="The determined value. Type follows the parameter's\ndeclared TYPE (bool / number / string); null when the\nCCU answered without a value; read the paramset again then.\n",
     )
 
 
@@ -5322,11 +5334,11 @@ class ChannelSummary(BaseModel):
     )
     hidden: bool | None = Field(
         None,
-        description="Operator per-channel override (G12): when true the channel is\nhidden from the operation surfaces (data-point list, MQTT, Matter).\nThe channel stays in the device detail so it remains manageable.\nOmitted when false.\n",
+        description="Operator per-channel override: when true the channel is\nhidden from the operation surfaces (data-point list, MQTT, Matter).\nThe channel stays in the device detail so it remains manageable.\nOmitted when false.\n",
     )
     locked: bool | None = Field(
         None,
-        description="Operator per-channel override (G12): when true control writes to\nthe channel's VALUES paramset are rejected (423). Reads and\nMASTER/config edits are unaffected. Omitted when false.\n",
+        description="Operator per-channel override: when true control writes to\nthe channel's VALUES paramset are rejected (423). Reads and\nMASTER/config edits are unaffected. Omitted when false.\n",
     )
     event_groups: list_aliased[EventGroupSummary] | None = Field(
         None,
@@ -5742,7 +5754,10 @@ class Area(BaseModel):
 
 class SecurityClassState(BaseModel):
     class_: Class7 = Field(..., alias="class")
-    active: bool
+    active: bool = Field(
+        ...,
+        description="Whether the class is active. `panic` is active as long as a panic incident that is shown runs, which includes one a panic key raised without any source.\n",
+    )
     severity: Severity1 = Field(
         ...,
         description="What this class contributes to the folded severity right now — not what its name implies. Colour the class from this, never from `active`: a low battery must not look like a fire. `intrusion` is arm-aware, so an active source whose zone is disarmed grades `info` rather than `alarm`; `warning` means the arm state behind at least one active source could not be resolved. `ok` while inactive.\n",
