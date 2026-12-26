@@ -590,6 +590,11 @@ class OptionalSettings(_TolerantStrMixinEnum):
     OptionalSettingSRRecordSystemInit = "SR_RECORD_SYSTEM_INIT"
 
 
+class PairingMethod(_TolerantStrMixinEnum):
+    Search = "search"
+    Window = "window"
+
+
 class Parameter(_TolerantStrMixinEnum):
     AccessAuthorization = "ACCESS_AUTHORIZATION"
     AcousticAlarmActive = "ACOUSTIC_ALARM_ACTIVE"
