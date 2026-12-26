@@ -1,3 +1,13 @@
+# Version 2026.12.14 (2026-12-26)
+
+- **Wire bindings of openccu-loom 0.124.0** (API 21.19.0, before 21.15.0).
+  `GET /interfaces` names how a new device joins an interface: `pairing` is
+  `window` or `search`, and absent when no device can be paired on it or the
+  daemon is older. The enumeration `PairingMethod` is new; no model went away.
+- **The daemon refuses the pairing window for BidCos-Wired** from 0.124.0 on
+  (HTTP 422). The compat layer offers it for HmIP-RF and BidCos-RF only, so
+  its entities do not change.
+
 # Version 2026.12.13 (2026-12-24)
 
 - **Fix: forcing a device's availability takes effect.**
