@@ -1,3 +1,12 @@
+# Version 2026.12.16 (unreleased)
+
+- **Fix: after a restart of the daemon, entities show the current value.** A
+  value that changed while the daemon was away was read again, but the entities
+  Home Assistant already had were not told, so they kept the old value until
+  the next change (a thermostat showed "heating" for minutes). They are now
+  refreshed after every re-read. Event entities are left out: a refresh would
+  fire their last trigger again.
+
 # Version 2026.12.15 (2026-12-28)
 
 - **Dependencies:** aiohomematic 2026.12.14, as the pin in `requirements.txt`
