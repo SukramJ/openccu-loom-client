@@ -1,3 +1,10 @@
+# Version 2026.12.15 (2026-12-28)
+
+- **Dependencies:** aiohomematic 2026.12.14, as the pin in `requirements.txt`
+  and as the floor in `pyproject.toml`. `requirements.txt` keeps
+  python-slugify below 10, which generates other slugs; Home Assistant pins
+  9.2.x.
+
 # Version 2026.12.14 (2026-12-26)
 
 - **Wire bindings of openccu-loom 0.124.0** (API 21.19.0, before 21.15.0).
