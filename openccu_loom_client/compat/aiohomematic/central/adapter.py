@@ -1719,6 +1719,9 @@ class LoomCentralAdapter:
         points, and the alarm-panel announce keeps its own identity set — so
         against an unchanged store the second announce is empty (#236).
 
+        The registered ones are refreshed instead: their values may have
+        changed while the stream was down, and no push follows for that.
+
         Never raises — this runs inside the client's re-bootstrap task, and a
         failure here must not look like a failed walk.
         """
@@ -1734,6 +1737,7 @@ class LoomCentralAdapter:
             await self._bootstrap_schedules()
             await self._bootstrap_combined_data_points()
             await self._emit_data_points_created()
+            await self._refresh_registered_data_points()
             # A re-bootstrap follows a lost replay, so an inbox push or a
             # diagnosis change may have been lost with it.
             await self._held_devices.sync()
@@ -1954,36 +1958,49 @@ class LoomCentralAdapter:
             except Exception:
                 _LOGGER.debug("hub singleton reconcile failed", exc_info=True)
 
-    async def _emit_data_points_created(self) -> None:
-        """Publish a real ``DataPointsCreatedEvent`` grouped by aiohomematic category."""
-        grouped: dict[AioDataPointCategory, list[Any]] = {}
-        # Hub data points (sysvars, programs) ride along: HA's platforms
-        # may finish their initial get_new_hub_data_points() scan before
-        # the snapshot is loaded, and no later event would re-announce
-        # them — without this the hub layer never spawns.
-        hub_dps = self.hub_coordinator.get_hub_data_points(registered=False)
-        # One firmware-update data point per updatable device (uid
-        # ``loom_<address>_update``), mirroring aiohomematic's DpUpdate.
-        update_dps = self._update_data_points_of_store()
-        # One "last seen" timestamp sensor per device (uid
-        # ``loom_<address>_last_seen``); openccu-loom only.
-        last_seen_dps = self._last_seen_data_points_of_store()
-        event_groups = self.query_facade.get_event_groups(registered=False)
-        alarm_panels = list(self._client.store.alarm_panels)
-        # Identity map so only panels that actually survive the category gate
-        # below count as announced — a gated panel must stay un-announced so
-        # the runtime announce can pick it up once aiohomematic is capable.
-        alarm_panel_uid_by_id = {id(panel): panel.unique_id for panel in alarm_panels}
-        for dp in (
+    def _stateful_data_points(self) -> tuple[Any, ...]:
+        """
+        Return every data point whose entity renders a state.
+
+        Event groups are not among them: their entity fires its last trigger
+        again on every state-changed event.
+        """
+        return (
             *self._client.store.data_points,
             *self._client.store.custom_data_points,
             *self._extra_data_points.values(),
-            *hub_dps,
-            *update_dps,
-            *last_seen_dps,
-            *event_groups,
-            *alarm_panels,
-        ):
+            # Hub data points (sysvars, programs) ride along: HA's platforms
+            # may finish their initial get_new_hub_data_points() scan before
+            # the snapshot is loaded, and no later event would re-announce
+            # them — without this the hub layer never spawns.
+            *self.hub_coordinator.get_hub_data_points(),
+            # One firmware-update data point per updatable device (uid
+            # ``loom_<address>_update``), mirroring aiohomematic's DpUpdate.
+            *self._update_data_points_of_store(),
+            # One "last seen" timestamp sensor per device (uid
+            # ``loom_<address>_last_seen``); openccu-loom only.
+            *self._last_seen_data_points_of_store(),
+            *self._client.store.alarm_panels,
+        )
+
+    async def _refresh_registered_data_points(self) -> None:
+        """Have the entities HA already holds re-read their data point."""
+        now = datetime.now(tz=UTC)
+        for data_point in self._stateful_data_points():
+            if getattr(data_point, "is_registered", False):
+                await self._ha_bus.publish(
+                    event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
+                )
+
+    async def _emit_data_points_created(self) -> None:
+        """Publish a real ``DataPointsCreatedEvent`` grouped by aiohomematic category."""
+        grouped: dict[AioDataPointCategory, list[Any]] = {}
+        event_groups = self.query_facade.get_event_groups(registered=False)
+        # Identity map so only panels that actually survive the category gate
+        # below count as announced — a gated panel must stay un-announced so
+        # the runtime announce can pick it up once aiohomematic is capable.
+        alarm_panel_uid_by_id = {id(panel): panel.unique_id for panel in self._client.store.alarm_panels}
+        for dp in (*self._stateful_data_points(), *event_groups):
             loom_category = getattr(dp, "category", None)
             if loom_category is None:
                 continue

@@ -2375,6 +2375,128 @@ class TestRebootstrapKeepsIdentity:
             next(dp for dp in first.values() if isinstance(dp, LoomDpLastSeen))
         ]
 
+    async def test_entities_ha_holds_are_refreshed_once_and_event_groups_not(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        A value that changed while the stream was down reaches the entity.
+
+        The re-walk updates the data points in place without a push, so the
+        adapter has to tell HA. Event groups stay out: homematicip_local fires
+        the group's last trigger again on every state-changed event, so a
+        daemon restart would replay a keypress.
+        """
+        from aiohomematic.central.events import DataPointStateChangedEvent as AioDataPointStateChangedEvent
+
+        from openccu_loom_client.wire.rest import SysvarSummary
+        from tests.unit.test_parity_round5 import (
+            _adapter_for,
+            _cdp_summary,
+            _channel,
+            _dp_summary,
+            _FakeSchedulesOps,
+            _store_with_device,
+        )
+
+        group_uid = "loom_event_group_keypress_vcu1_2"
+        store = _store_with_device(
+            address="VCU1",
+            model="HmIP-BWTH",
+            name="Thermostat",
+            channels=[
+                _channel(address="VCU1", number=1, name="Thermostat:1"),
+                _channel(
+                    address="VCU1",
+                    number=2,
+                    name="Taste",
+                    event_groups=[
+                        {
+                            "channel_address": "VCU1:2",
+                            "kind": "keypress",
+                            "event_types": ["press_short"],
+                            "parameters": ["PRESS_SHORT"],
+                            "unique_id": group_uid,
+                            "available": True,
+                        }
+                    ],
+                ),
+            ],
+        )
+        sysvar = {
+            "central": "home",
+            "name": "My Var",
+            "value_type": "FLOAT",
+            "observed": True,
+            "unique_id": "loom_sv_1",
+        }
+
+        def walk(*, action: str, state: bool, number: float) -> None:
+            store.attach_channel_data_points(
+                device_address="VCU1",
+                channel_number=1,
+                data_points=[
+                    _dp_summary(parameter="STATE", value=state, type="BOOL"),
+                    _dp_summary(parameter="HUMIDITY", value=50, type="INTEGER"),
+                ],
+            )
+            store.attach_custom_data_points(
+                device_address="VCU1", cdps=[_cdp_summary(name="CLIMATE@1", state={"action": action})]
+            )
+            store._upsert_sysvar(summary=SysvarSummary.model_validate({**sysvar, "value": number}))
+
+        walk(action="heating", state=True, number=1.0)
+        store.attach_channel_data_points(
+            device_address="VCU1",
+            channel_number=2,
+            data_points=[_dp_summary(parameter="PRESS_SHORT", value=None, type="ACTION", usage="event")],
+        )
+        adapter = _adapter_for(store, schedules=_FakeSchedulesOps(week_profiles={}))
+
+        async def _noop(**_kwargs: object) -> None:
+            return None
+
+        monkeypatch.setattr(adapter, "_bootstrap_hub_catalogue", _noop)
+        monkeypatch.setattr(adapter, "_bootstrap_custom_data_points", _noop)
+        monkeypatch.setattr(adapter.hub_coordinator, "fetch_hub_singleton_data", _noop)
+        monkeypatch.setattr(adapter._held_devices, "sync", _noop)
+        monkeypatch.setattr(adapter._diagnoses, "sync", _noop)
+        adapter._state = CentralState.Running
+
+        cdp = next(iter(store.custom_data_points))
+        relay = store.get_data_point(address="VCU1", channel=1, parameter="STATE")
+        unregistered = store.get_data_point(address="VCU1", channel=1, parameter="HUMIDITY")
+        variable = store.get_sysvar(name="My Var")
+        (group,) = adapter.query_facade.get_event_groups()
+        assert relay is not None
+        assert unregistered is not None
+        assert variable is not None
+        for held in (cdp, relay, variable, group):
+            held.register()
+
+        rendered: list[tuple[str, Any]] = []
+        reads: dict[str, Any] = {
+            cdp.unique_id: lambda: cdp.state["action"],
+            relay.unique_id: lambda: relay.value,
+            variable.unique_id: lambda: variable.value,
+            unregistered.unique_id: lambda: unregistered.value,
+            group_uid: lambda: "keypress",
+        }
+        subscriptions = adapter.event_bus.create_subscription_group(name="entities")
+        for uid, read in reads.items():
+            subscriptions.subscribe(
+                event_type=AioDataPointStateChangedEvent,
+                event_key=uid,
+                handler=lambda *, event, read=read: rendered.append((event.unique_id, read())),
+            )
+
+        walk(action="idle", state=False, number=2.0)
+        await adapter._on_store_rebootstrapped()
+        await adapter._looper.block_till_done()
+
+        assert sorted(rendered) == sorted(
+            [(cdp.unique_id, "idle"), (relay.unique_id, False), (variable.unique_id, 2.0)]
+        )
+
     async def test_climate_week_profile_follows_the_daemons_current_profile(self) -> None:
         from openccu_loom_client.compat.aiohomematic.model.week_profile import ClimateWeekProfileDp
         from tests.unit.test_parity_round5 import (
