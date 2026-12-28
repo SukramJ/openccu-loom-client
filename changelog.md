@@ -1,4 +1,4 @@
-# Version 2026.12.16 (unreleased)
+# Version 2026.12.16 (2026-12-28)
 
 - **Fix: after a restart of the daemon, entities show the current value.** A
   value that changed while the daemon was away was read again, but the entities
