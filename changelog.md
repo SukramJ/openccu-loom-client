@@ -1,3 +1,16 @@
+# Version 2026.12.17 (2026-12-30)
+
+- **Device firmware files of a CCU** (openccu-loom ≥ 0.127.0, admin token).
+  `client.device_firmware` lists, uploads and deletes the files, reads their
+  changelogs, lists the newer firmware eQ-3 publishes and has the daemon fetch
+  it. `central.device_firmware` of the compat layer is the same for the CCU of
+  the entry; `is_supported` is false for an older daemon and for openccu-lite.
+  A refusal with a reason is a `LoomDeviceFirmwareError`.
+- **Wire bindings of openccu-loom 0.127.0** (API 21.21.0, before 21.19.0).
+- `HttpTransport.request()` takes `total_timeout_seconds` and
+  `request_upload()` takes `answer_timeout_seconds`, for routes that answer
+  only after slow work of the daemon's own.
+
 # Version 2026.12.16 (2026-12-28)
 
 - **Fix: after a restart of the daemon, entities show the current value.** A
