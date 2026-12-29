@@ -136,6 +136,23 @@ class LoomUnsupportedOperationError(BaseLoomException):
     """
 
 
+class LoomDeviceFirmwareError(BaseLoomException):
+    """
+    The daemon did not store or find device firmware and named the reason.
+
+    ``reason`` is one of ``not_an_archive``, ``no_info``, ``no_firmware``,
+    ``too_large``, ``needs_newer_system``, ``refused_by_system`` or
+    ``source_unavailable`` (eQ-3's server); a newer daemon may add others.
+    ``min_system_version`` is set for ``needs_newer_system``.
+    """
+
+    def __init__(self, *, message: str, reason: str, min_system_version: str | None = None) -> None:
+        """Record the reason beside the message."""
+        super().__init__(message)
+        self.reason = reason
+        self.min_system_version = min_system_version
+
+
 class LoomEditorRouteRefusedError(BaseLoomException):
     """
     The device editor asked for a call its manifest's routes do not cover.

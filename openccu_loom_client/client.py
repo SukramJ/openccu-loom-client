@@ -70,6 +70,7 @@ from openccu_loom_client.operations import (
     BackupOperations,
     CustomDataPointsOperations,
     DataPointsOperations,
+    DeviceFirmwareOperations,
     DevicesOperations,
     DiagnosticsOperations,
     EditorOperations,
@@ -278,6 +279,7 @@ class LoomClient:
         # touches only auth (token provisioning) and diagnostics.
         self.diagnostics: Final = DiagnosticsOperations(transport=self._http)
         self.backup: Final = BackupOperations(transport=self._http)
+        self.device_firmware: Final = DeviceFirmwareOperations(transport=self._http)
         self.visibility: Final = VisibilityOperations(transport=self._http)
         # Operator warnings and the calling user's silences (daemon ≥ 0.80.0,
         # api 12.2.0; an older one answers 404).

@@ -59,12 +59,12 @@ approves:
 from openccu_loom_client import BoxIngressConfig, LoomConfig, NoAuth, start_box_pairing
 
 session = await start_box_pairing(host="openccu-lite.local", app="my-app", instance="nas")
-show_to_user(session.code)          # the six digits
-result = await session.wait()       # approved / rejected / expired
+show_to_user(session.code)  # the six digits
+result = await session.wait()  # approved / rejected / expired
 if result.state == "approved":
     config = LoomConfig(
         host="openccu-lite.local",  # the box
-        auth=NoAuth(),              # the box token is the only credential
+        auth=NoAuth(),  # the box token is the only credential
         box_ingress=BoxIngressConfig(token=result.token),
     )
 ```

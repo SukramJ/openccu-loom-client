@@ -496,6 +496,7 @@ class HttpTransport:
         json_body: Any | None = None,
         headers: dict[str, str] | None = None,
         allow_retry: bool | None = None,
+        total_timeout_seconds: float | None = None,
     ) -> Any:
         """
         Run one REST request against the daemon.
@@ -509,6 +510,9 @@ class HttpTransport:
 
         Retry: enabled by default for idempotent verbs, disabled for
         POST/PATCH. Override via ``allow_retry``.
+
+        ``total_timeout_seconds`` replaces the configured request timeout
+        for a call the daemon answers only after slow work of its own.
         """
         if not self.is_connected:
             msg = "HttpTransport not connected — call connect() first"
@@ -517,6 +521,7 @@ class HttpTransport:
         url = self._config.http_base_url + path
         params = self._bound_params(path=path, params=params)
         merged_headers = self._build_headers(extra=headers)
+        budget = self._config.request_timeout_seconds if total_timeout_seconds is None else total_timeout_seconds
         retry = allow_retry if allow_retry is not None else method.upper() in _RETRY_SAFE_METHODS
 
         # Single total-deadline budget shared across all attempts: each retry's
@@ -524,7 +529,7 @@ class HttpTransport:
         # ``request_timeout_seconds`` overall — not N × timeout. Backoff that
         # would overrun the deadline is skipped.
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._config.request_timeout_seconds
+        deadline = loop.time() + budget
         attempt_delays = (0.0, *self._backoff_sequence) if retry else (0.0,)
         last_exc: Exception | None = None
         for delay in attempt_delays:
@@ -558,7 +563,7 @@ class HttpTransport:
         if last_exc is not None:
             raise last_exc
         # Only reachable if the configured budget was ≤ 0 (no attempt ran).
-        msg = f"request to {url}: no time budget ({self._config.request_timeout_seconds}s)"
+        msg = f"request to {url}: no time budget ({budget}s)"
         raise LoomTransportError(msg)
 
     async def request_with_status(
@@ -804,6 +809,7 @@ class HttpTransport:
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         total_timeout_seconds: float | None = None,
+        answer_timeout_seconds: float | None = None,
     ) -> Any:
         """
         Send one ``multipart/form-data`` upload and decode the JSON answer.
@@ -818,7 +824,9 @@ class HttpTransport:
         inherit the session-wide total timeout that would guarantee failure
         on a slow link. A per-chunk *write*/read timeout still fails a
         genuinely stalled transfer fast; pass ``total_timeout_seconds`` to
-        impose an explicit ceiling.
+        impose an explicit ceiling. ``answer_timeout_seconds`` replaces the
+        per-chunk read timeout for a route that answers only after slow work
+        of its own.
 
         Never retried: re-sending the body wastes the whole transfer, and
         the daemon's upload routes are not idempotent (each accepted
@@ -833,7 +841,9 @@ class HttpTransport:
         timeout = aiohttp.ClientTimeout(
             total=total_timeout_seconds,
             sock_connect=self._config.request_timeout_seconds,
-            sock_read=self._config.request_timeout_seconds,
+            sock_read=self._config.request_timeout_seconds
+            if answer_timeout_seconds is None
+            else answer_timeout_seconds,
         )
 
         form = aiohttp.FormData()
@@ -968,7 +978,7 @@ class HttpTransport:
             msg = f"transport error talking to {url}: {exc}"
             raise LoomTransportError(msg) from exc
         except TimeoutError as exc:
-            msg = f"request to {url} timed out after {self._config.request_timeout_seconds}s"
+            msg = f"request to {url} timed out"
             raise LoomTransportError(msg) from exc
 
     @staticmethod

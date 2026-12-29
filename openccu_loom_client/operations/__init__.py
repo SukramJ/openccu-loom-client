@@ -16,6 +16,7 @@ from openccu_loom_client.operations.alarm import AlarmOperations
 from openccu_loom_client.operations.backup import BackupOperations
 from openccu_loom_client.operations.custom_data_points import CustomDataPointsOperations
 from openccu_loom_client.operations.datapoints import DataPointsOperations
+from openccu_loom_client.operations.device_firmware import DeviceFirmwareOperations
 from openccu_loom_client.operations.devices import DevicesOperations
 from openccu_loom_client.operations.diagnostics import DiagnosticsOperations
 from openccu_loom_client.operations.editor import (
@@ -40,6 +41,7 @@ __all__ = [
     "BackupOperations",
     "CustomDataPointsOperations",
     "DataPointsOperations",
+    "DeviceFirmwareOperations",
     "DevicesOperations",
     "DiagnosticsOperations",
     "EditorFrameStream",

@@ -71,6 +71,7 @@ from openccu_loom_client.compat.aiohomematic.central.configurable_devices import
     ConfigurableDevice,
     build_configurable_devices,
 )
+from openccu_loom_client.compat.aiohomematic.central.device_firmware import DeviceFirmware
 from openccu_loom_client.compat.aiohomematic.central.diagnoses import DiagnosisTracker
 from openccu_loom_client.compat.aiohomematic.central.events import SystemInformationChangedEvent
 from openccu_loom_client.compat.aiohomematic.central.feature_overview import FeatureOverview, build_feature_overview
@@ -1406,6 +1407,7 @@ class LoomCentralAdapter:
         self.cache_coordinator: Final = _CacheCoordinator(client=client, looper=self._looper)
         self.json_rpc_client: Final = _JsonRpcClient(client=client)
         self.link: Final = _LinkCoordinator(client=client)
+        self.device_firmware: Final = DeviceFirmware(client=client, get_ccu_entry=lambda: self._ccu_entry)
         self.configuration: Final = _Configuration(client=client)
 
     # ---- device editor relay ----
