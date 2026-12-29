@@ -4285,6 +4285,49 @@ class UploadBackupRequest(BaseModel):
     file: bytes = Field(..., description="The `.sbk` archive.")
 
 
+class UploadDeviceFirmwareFileRequest(BaseModel):
+    file: bytes = Field(..., description="The `.tgz` as eQ-3 publishes it.")
+
+
+class DeviceFirmwareFileEntry(BaseModel):
+    id: str = Field(..., description="The CCU's id of the file, the device type's number.")
+    name: str = Field(..., description="Device type the firmware is for, e.g. `HmIP-SWDO-I`.")
+    version: str
+    min_system_version: str | None = Field(None, description="Oldest CCU firmware the file works with.")
+
+
+class DeviceFirmwareFileList(BaseModel):
+    items: list_aliased[DeviceFirmwareFileEntry]
+
+
+class DeviceFirmwareFileChange(BaseModel):
+    file: DeviceFirmwareFileEntry
+    refresh_failed: list_aliased[str] = Field(
+        ...,
+        description="Interfaces that did not read the stored files again. The change itself is done; they take it up at their next start.\n",
+    )
+
+
+class DeviceFirmwareOffer(BaseModel):
+    name: str = Field(..., description="Device type, in the spelling a download names.")
+    version: str
+    installed_version: str = Field(..., description="Oldest firmware among the devices it is for.")
+    device_count: int
+    stored: bool = Field(..., description="Whether the CCU already stores this version.")
+
+
+class DeviceFirmwareOfferList(BaseModel):
+    items: list_aliased[DeviceFirmwareOffer]
+
+
+class DownloadDeviceFirmwareFileRequest(BaseModel):
+    name: str = Field(..., description="The `name` of an offer.", min_length=1)
+
+
+class DeviceFirmwareChangelog(BaseModel):
+    text: str = Field(..., description="Plain text; empty when the file has no readable changelog.")
+
+
 class UploadTLSCertificateRequest(BaseModel):
     cert: bytes
     key: bytes

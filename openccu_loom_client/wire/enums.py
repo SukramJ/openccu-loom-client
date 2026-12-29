@@ -381,6 +381,7 @@ class Feature(_TolerantStrMixinEnum):
     DeviceCommunicationTest = "device.communication_test"
     DeviceConfigure = "device.configure"
     DeviceControl = "device.control"
+    DeviceFirmwareFiles = "device.firmware_files"
     DeviceFirmwareUpdate = "device.firmware_update"
     DeviceRename = "device.rename"
     HeatingGroupsRead = "heating_groups.read"
