@@ -53,7 +53,7 @@ from openccu_loom_client.compat.aiohomematic._upstream import (
     OptimisticRollbackEvent,
     ParamsetKey,
 )
-from openccu_loom_client.compat.aiohomematic.model.custom import custom_unique_id
+from openccu_loom_client.compat.aiohomematic.model.custom import CustomDpGarage, custom_unique_id
 from openccu_loom_client.compat.aiohomematic.model.hub import legacy_sysvar_unique_id
 from openccu_loom_client.compat.aiohomematic.model.last_seen import publish_last_seen_changed
 from openccu_loom_client.compat.aiohomematic.model.update import publish_update_changed
@@ -160,12 +160,10 @@ def _wire_value_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
         # member field-DP event (a climate card updates when
         # ACTUAL_TEMPERATURE changes even though the CDP state dict does
         # not carry the temperature). Ping the channel's CDP too.
-        if (
-            store.get_custom_data_point_by_channel(
-                address=event.payload.device_address, channel_no=event.payload.channel
-            )
-            is not None
-        ):
+        cdp = store.get_custom_data_point_by_channel(
+            address=event.payload.device_address, channel_no=event.payload.channel
+        )
+        if cdp is not None:
             await _emit(
                 ts=event.ts,
                 event_key=custom_unique_id(
@@ -174,6 +172,9 @@ def _wire_value_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
                     channel_no=event.payload.channel,
                 ),
             )
+        # The door mode is composed here, so the daemon pushes nothing for it.
+        if isinstance(cdp, CustomDpGarage) and cdp.door_mode is not None:
+            await _emit(ts=event.ts, event_key=cdp.door_mode.unique_id)
 
     async def on_custom(event: CustomDataPointStateChangedEvent) -> None:
         await _emit(
@@ -272,13 +273,19 @@ def _wire_trigger_and_rollback(
         )
         # Feed the matching event-group entity: record the member trigger
         # and ping its keyed state-changed subscription so HA fires the
-        # event (the entity reads ``last_triggered_event.parameter``).
-        if event_group_resolver is not None and (
-            eg := event_group_resolver(
-                device_address=p.device_address,
-                channel_no=p.channel,
-                event_type=_trigger_type(token=p.event_type),
+        # event (the entity reads ``last_triggered_event.parameter``). HA
+        # raises for an event type the entity did not declare, so a trigger
+        # outside the group stops at the device trigger published above.
+        if (
+            event_group_resolver is not None
+            and (
+                eg := event_group_resolver(
+                    device_address=p.device_address,
+                    channel_no=p.channel,
+                    event_type=_trigger_type(token=p.event_type),
+                )
             )
+            and p.parameter.lower() in eg.event_types
         ):
             eg.record_trigger(parameter=p.parameter, value=p.value)
             await ha_bus.publish(
@@ -344,6 +351,8 @@ def _wire_availability(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
                 yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=dp.summary.unique_id, new_value=None)
         for cdp in store.custom_data_points_of(address=address):
             yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=cdp.summary.unique_id, new_value=None)
+            if isinstance(cdp, CustomDpGarage) and cdp.door_mode is not None:
+                yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=cdp.door_mode.unique_id, new_value=None)
 
     def announcement(*, address: str, available: bool) -> DeviceLifecycleEvent:
         interface_id, _, name = _device_attrs(store=store, address=address)

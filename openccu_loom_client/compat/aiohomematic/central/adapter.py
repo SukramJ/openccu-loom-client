@@ -86,9 +86,16 @@ from openccu_loom_client.compat.aiohomematic.const import (
 )
 from openccu_loom_client.compat.aiohomematic.model.alarm_panel import make_alarm_panel_data_point
 from openccu_loom_client.compat.aiohomematic.model.calculated import make_calculated_data_point
-from openccu_loom_client.compat.aiohomematic.model.combined import CombinedDurationDp, channel_has_duration_pair
+from openccu_loom_client.compat.aiohomematic.model.combined import (
+    PARAMETER_DOOR_MODE,
+    PARAMETER_DOOR_STATE,
+    CombinedDurationDp,
+    CombinedGarageDoorModeDp,
+    channel_has_duration_pair,
+)
 from openccu_loom_client.compat.aiohomematic.model.custom import (
     BaseCustomDpSiren,
+    CustomDpGarage,
     CustomDpSoundPlayer,
     make_custom_data_point,
 )
@@ -186,8 +193,10 @@ _WEEK_PROFILE_CHANNEL_SUFFIX: Final = "WEEK_PROFILE"
 
 # The daemon ships a calculated DURATION sensor; the ccu twin covers the
 # DURATION_VALUE/DURATION_UNIT pair with a combined number instead, so
-# the calculated flavour is suppressed to avoid a surplus entity.
-_SUPPRESSED_CALCULATED_NAMES: Final = frozenset({"DURATION"})
+# the calculated flavour is suppressed to avoid a surplus entity. Likewise
+# DOOR_MODE: the daemon lists a garage's mode select there without a value or
+# its options, and the combined select takes its place.
+_SUPPRESSED_CALCULATED_NAMES: Final = frozenset({"DURATION", PARAMETER_DOOR_MODE})
 
 # Feature keys of a central's ``features`` map on ``GET /system/ccu`` that
 # decide SystemInformation.has_backup / has_system_update.
@@ -1387,9 +1396,9 @@ class LoomCentralAdapter:
         self._update_data_points: Final[dict[str, DpUpdate]] = {}
         self._last_seen_data_points: Final[dict[str, LoomDpLastSeen]] = {}
         # locale-aware labels of suppressed calculated DPs, keyed by
-        # (device_address, channel_no) — consumed by the combined-DP
+        # (device_address, channel_no, name) — consumed by the combined-DP
         # bootstrap to name the replacement number like the reference.
-        self._suppressed_calc_labels: Final[dict[tuple[str, int], str]] = {}
+        self._suppressed_calc_labels: Final[dict[tuple[str, int, str], str]] = {}
         # Announces the devices the daemon holds back unbuilt as DELAYED
         # lifecycle events; the device coordinator reads the same held set to
         # accept and release them.
@@ -2120,12 +2129,13 @@ class LoomCentralAdapter:
                 calculated = await self._client.devices.list_calculated_data_points(
                     address=device.address, channel=channel.number
                 )
-                # The combined duration number replaces the daemon's
-                # calculated DURATION sensor (the ccu twin has none) —
-                # but its locale-aware label names the combined number.
+                # The combined data points replace these calculated
+                # records — but take over their locale-aware labels.
                 for calc in calculated:
                     if calc.name in _SUPPRESSED_CALCULATED_NAMES and calc.translated_name:
-                        self._suppressed_calc_labels[(device.address, channel.number)] = str(calc.translated_name)
+                        self._suppressed_calc_labels[(device.address, channel.number, calc.name)] = str(
+                            calc.translated_name
+                        )
                 calculated = [calc for calc in calculated if calc.name not in _SUPPRESSED_CALCULATED_NAMES]
                 if calculated:
                     self._client.store.attach_channel_calculated_data_points(
@@ -2267,7 +2277,7 @@ class LoomCentralAdapter:
 
     async def _bootstrap_combined_data_points(self) -> None:
         """
-        Build the combined duration number for siren channels.
+        Build the duration number of siren channels and the mode select of garages.
 
         aiohomematic's only *visible* combined timer is
         ``CustomDpIpSiren._dp_duration`` (sound players declare the
@@ -2282,6 +2292,9 @@ class LoomCentralAdapter:
         self._retain_extra_data_points()
         for device in list(store.devices):
             for cdp in store.custom_data_points_of(address=device.address):
+                if isinstance(cdp, CustomDpGarage):
+                    self._attach_garage_door_mode(garage=cdp)
+                    continue
                 if not isinstance(cdp, BaseCustomDpSiren) or isinstance(cdp, CustomDpSoundPlayer):
                     continue
                 channel_no = cdp.summary.channel_no
@@ -2292,13 +2305,33 @@ class LoomCentralAdapter:
                         store=store,
                         device=device,
                         channel_no=channel_no,
-                        translated_name=self._suppressed_calc_labels.get((device.address, channel_no)),
+                        translated_name=self._suppressed_calc_labels.get((device.address, channel_no, "DURATION")),
                     )
                     held = self._extra_data_points.get(unique_id=combined.unique_id)
                     if isinstance(held, CombinedDurationDp):
                         held._replace_summary(summary=combined.summary)
                         continue
                     self._extra_data_points.put(address=device.address, data_point=combined)
+
+    def _attach_garage_door_mode(self, *, garage: CustomDpGarage) -> None:
+        """Build the garage's door mode select, or refresh the instance HA already holds."""
+        store = self._client.store
+        address, channel_no = garage.device_address, garage.summary.channel_no
+        if store.get_data_point(address=address, channel=channel_no, parameter=PARAMETER_DOOR_STATE) is None:
+            return
+        door_mode = CombinedGarageDoorModeDp(
+            store=store,
+            garage=garage,
+            ha_bus=self._ha_bus,
+            translated_name=self._suppressed_calc_labels.get((address, channel_no, PARAMETER_DOOR_MODE)),
+        )
+        held = self._extra_data_points.get(unique_id=door_mode.unique_id)
+        if isinstance(held, CombinedGarageDoorModeDp):
+            held.rebind(other=door_mode)
+            door_mode = held
+        else:
+            self._extra_data_points.put(address=address, data_point=door_mode)
+        garage.door_mode = door_mode
 
     async def stop(self) -> None:
         """Cancel the reconcile loop + refresh bridge, close the client, and stop."""

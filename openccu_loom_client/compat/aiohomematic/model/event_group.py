@@ -31,7 +31,8 @@ if TYPE_CHECKING:
 # Usage verdicts that exclude a DP from event groups. Mirrors the
 # reference stack's creation gate: a suppressed parameter (e.g. HmIP-PS
 # click events via IGNORE_DEVICES_FOR_DATA_POINT_EVENTS) never spawns an
-# event there, so no keypress group may form around it here either.
+# event there, so no keypress group may form around it here either. A press
+# parameter beside a live one is the exception, see :func:`_group_members`.
 _SUPPRESSED_USAGES = frozenset({"no_create", "ignored"})
 
 # aiohomematic's DeviceTriggerEventType.short — the flavour slug, used for the
@@ -197,6 +198,28 @@ class TriggeredEvent:
     value: Any = None
 
 
+def _group_members(
+    *, channel: Channel, parameters: frozenset[str], event_type: DeviceTriggerEventType
+) -> tuple[DataPoint, ...]:
+    """
+    Return the declared members of one group that may fire.
+
+    A suppressed parameter is dropped, with one exception: the daemon also
+    marks a parameter ``ignored`` because the CCU flags it internal, as it does
+    PRESS_CONT and PRESS_LONG_RELEASE of a BidCos remote. That hides the
+    button, while the trigger is still sent, and the reference stack creates
+    its events without looking at that flag. The two suppressions that do
+    silence a key (the channel's operation mode and the HmIP-PS rule) take all
+    of its press parameters at once. So one live press parameter means the
+    whole key is live, and every declared press belongs to the group.
+    """
+    declared = tuple(dp for dp in channel.data_points if dp.parameter in parameters and dp.emits_events)
+    live = tuple(dp for dp in declared if dp.summary.usage not in _SUPPRESSED_USAGES)
+    if live and event_type == DeviceTriggerEventType.Keypress:
+        return declared
+    return live
+
+
 def build_event_groups(
     *,
     store: LoomStore,
@@ -223,7 +246,8 @@ def build_event_groups(
     source of a channel; this layer additionally drops parameters the
     reference stack never spawns an event for (``no_create`` / ``ignored``),
     which is a consumer-side visibility rule rather than a fact about the
-    device. A group whose members are all suppressed does not materialise.
+    device (see :func:`_group_members`). A group whose members are all
+    suppressed does not materialise.
     """
     del central_id
     groups: list[ChannelEventGroup] = []
@@ -238,12 +262,7 @@ def build_event_groups(
                     continue
                 if event_type is not None and resolved != event_type:
                     continue
-                members = frozenset(declared.parameters)
-                events = tuple(
-                    dp
-                    for dp in channel.data_points
-                    if dp.parameter in members and dp.emits_events and dp.summary.usage not in _SUPPRESSED_USAGES
-                )
+                events = _group_members(channel=channel, parameters=frozenset(declared.parameters), event_type=resolved)
                 if not events:
                     continue
                 group = ChannelEventGroup(

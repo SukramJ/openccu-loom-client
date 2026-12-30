@@ -10,6 +10,18 @@
   `send_text()` called an operation the daemon does not offer and got
   `Unknown operation`. It now sends the sound with `write`, so colours and
   alignment apply together with a sound too.
+- **Fix: a long key press no longer raises an error**
+  ([report in the forum](https://homematic-forum.de/forum/viewtopic.php?p=871374#p871374)).
+  Remotes such as HM-PB-6-WM55 also send `press_long_release` and
+  `press_cont`. Their event entity did not know the two types and Home
+  Assistant refused them with `Invalid event type press_long_release`.
+- **Fix: the position of a garage door can be set.** It was refused with
+  `Unknown operation`. Up to 10 closes the door, up to 50 moves it to the
+  ventilation position, above that opens it, as in aiohomematic. In the
+  ventilation position the door now reports 10 instead of 50.
+- **The door mode of a garage door is a select** (closed, open,
+  ventilation), as in aiohomematic. It replaces the sensor "door mode", which
+  never had a value.
 
 # Version 2026.12.18 (2026-12-30)
 

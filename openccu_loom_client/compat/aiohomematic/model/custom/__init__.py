@@ -41,6 +41,7 @@ from openccu_loom_client.model import CustomDataPoint
 from openccu_loom_client.wire.enums import DataPointCategory
 
 if TYPE_CHECKING:
+    from openccu_loom_client.compat.aiohomematic.model.combined import CombinedGarageDoorModeDp
     from openccu_loom_client.store import LoomStore
 
 _LOGGER: Final = logging.getLogger(__name__)
@@ -49,6 +50,14 @@ _LOGGER: Final = logging.getLogger(__name__)
 # tokens are skipped instead of raising on enum construction.
 _CLIMATE_MODE_VALUES: Final = {m.value for m in ClimateMode}
 _CLIMATE_PROFILE_VALUES: Final = {p.value for p in ClimateProfile}
+
+# aiohomematic's garage positions: the ventilation position reads as 10, and a
+# requested position up to 10 closes the door, up to 50 ventilates it, above
+# that opens it (``model/custom/cover.py``: _CoverPosition.VENT,
+# _COVER_VENT_MAX_POSITION).
+_GARAGE_VENT_POSITION: Final = 10
+_GARAGE_VENT_MAX_POSITION: Final = 50
+_DOOR_STATE_VENTILATION: Final = "VENTILATION_POSITION"
 
 # ``play_sound`` service fields the sound player's ``turn_on`` reads under
 # another key; ``soundfile`` and ``ramp_time`` depend on the value and on the
@@ -760,6 +769,51 @@ class CustomDpGarage(_CoverSurface):
     A sibling of :class:`CustomDpCover`, not a subclass — see
     :class:`_CoverSurface`.
     """
+
+    # The select showing the door's mode, linked by the adapter that builds it.
+    door_mode: CombinedGarageDoorModeDp | None = None
+
+    @property
+    def current_position(self) -> int | None:
+        """Return 0 (closed), 10 (ventilation) or 100 (open); the daemon reports ventilation as 50."""
+        if self._state.get("door_state") == _DOOR_STATE_VENTILATION:
+            return _GARAGE_VENT_POSITION
+        return super().current_position
+
+    async def invoke(
+        self,
+        *,
+        operation: str,
+        params: dict[str, Any] | None = None,
+        priority: str | None = None,
+    ) -> None:
+        """Run one operation and tell the door mode what was commanded."""
+        await super().invoke(operation=operation, params=params, priority=priority)
+        if self.door_mode is not None:
+            await self.door_mode.note_operation(operation=operation)
+
+    async def set_position(
+        self,
+        *,
+        position: int | None = None,
+        tilt_position: int | None = None,
+        collector: Any = None,
+        **_kwargs: Any,
+    ) -> None:
+        """
+        Close, ventilate or open the door, whichever the position (0-100) stands for.
+
+        The drive knows no positions in between and the daemon offers no
+        ``set_position`` for it.
+        """
+        if position is None:
+            return
+        if position > _GARAGE_VENT_MAX_POSITION:
+            await self.open()
+        elif position > _GARAGE_VENT_POSITION:
+            await self.vent()
+        else:
+            await self.close()
 
     async def vent(self) -> None:
         """

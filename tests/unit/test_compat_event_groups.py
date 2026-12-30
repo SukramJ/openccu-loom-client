@@ -7,8 +7,18 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from aiohomematic.async_support import Looper
+from aiohomematic.central.events import DataPointStateChangedEvent, EventBus as AioEventBus
+import pytest
+
+from openccu_loom_client.compat.aiohomematic.central.refresh import install_refresh_bridge
 from openccu_loom_client.compat.aiohomematic.model.event_group import ChannelEventGroup, build_event_groups
+from openccu_loom_client.events import EventBus
+from openccu_loom_client.events.types import DeviceTriggerEvent
+from openccu_loom_client.store import LoomStore
 from openccu_loom_client.wire.enums import DeviceTriggerEventType
+from openccu_loom_client.wire.rest import WsEnvelopeKind
+from openccu_loom_client.wire.ws import DeviceTriggerPayload
 
 
 def _group(
@@ -127,3 +137,91 @@ def test_build_event_groups_skips_suppressed_usage() -> None:
     groups = build_event_groups(store=store, central_id="")
     assert [g.channel.address for g in groups] == ["VCU100:2"]
     assert set(groups[0].event_types) == {"press_long", "press_short"}
+
+
+def test_internal_press_parameters_belong_to_the_keypress_group() -> None:
+    """
+    A key with a live press parameter reports all of its press parameters.
+
+    The CCU flags PRESS_CONT and PRESS_LONG_RELEASE of an HM-PB-6-WM55 as
+    internal and the daemon marks them ``ignored``, yet it sends their
+    triggers. Left out of ``event_types``, such a trigger makes Home Assistant
+    raise ``Invalid event type press_long_release``.
+    """
+    channel = _channel(
+        "VCU100:1",
+        [
+            _dp("PRESS_SHORT", "data_point"),
+            _dp("PRESS_LONG", "data_point"),
+            _dp("PRESS_CONT", "ignored"),
+            _dp("PRESS_LONG_RELEASE", "ignored"),
+        ],
+        [
+            _declared(
+                "keypress",
+                ["PRESS_CONT", "PRESS_LONG", "PRESS_LONG_RELEASE", "PRESS_SHORT"],
+                "loom_event_group_keypress_vcu100_1",
+            )
+        ],
+    )
+    store = SimpleNamespace(devices=[SimpleNamespace(channels=[channel])])
+
+    (group,) = build_event_groups(store=store, central_id="")
+    assert set(group.event_types) == {"press_cont", "press_long", "press_long_release", "press_short"}
+
+
+def test_suppressed_error_parameter_stays_out_of_its_group() -> None:
+    """Only the press parameters of a key belong together; an error parameter is judged on its own."""
+    channel = _channel(
+        "VCU100:1",
+        [_dp("ERROR_JAMMED", "event"), _dp("ERROR", "ignored")],
+        [_declared("device_error", ["ERROR", "ERROR_JAMMED"], "loom_event_group_device_error_vcu100_1")],
+    )
+    store = SimpleNamespace(devices=[SimpleNamespace(channels=[channel])])
+
+    (group,) = build_event_groups(store=store, central_id="")
+    assert group.event_types == ("error_jammed",)
+
+
+@pytest.mark.parametrize(("parameter", "fires"), [("PRESS_LONG", True), ("PRESS_LONG_RELEASE", False)])
+async def test_only_a_member_trigger_reaches_the_event_entity(parameter: str, fires: bool) -> None:
+    """Home Assistant refuses an event type the entity did not declare, so such a trigger is not recorded."""
+    looper = Looper()
+    ha_bus = AioEventBus(task_scheduler=looper)
+    seen: list[str] = []
+    ha_bus.create_subscription_group(name="entity").subscribe(
+        event_type=DataPointStateChangedEvent,
+        event_key=None,
+        handler=lambda *, event: seen.append(event.unique_id),
+    )
+    group = _group(parameter="PRESS_LONG")
+    bus = EventBus()
+    install_refresh_bridge(
+        group=bus.create_subscription_group(name="t"),
+        store=LoomStore(),
+        ha_bus=ha_bus,
+        central_name="home",
+        event_group_resolver=lambda **_kwargs: group,
+    )
+    await bus.publish(
+        event=DeviceTriggerEvent(
+            seq=1,
+            kind=WsEnvelopeKind.change,
+            ts="2026-12-30T08:00:00Z",
+            payload=DeviceTriggerPayload.model_validate(
+                {
+                    "central": "home",
+                    "interface_id": "home:BidCos-RF",
+                    "device_address": "VCU1769958",
+                    "channel": 1,
+                    "event_type": "keypress",
+                    "parameter": parameter,
+                    "value": True,
+                    "unique_id": "loom_test",
+                }
+            ),
+        )
+    )
+    await looper.block_till_done()
+    assert (group.last_triggered_event is not None) is fires
+    assert seen == ([group.unique_id] if fires else [])
