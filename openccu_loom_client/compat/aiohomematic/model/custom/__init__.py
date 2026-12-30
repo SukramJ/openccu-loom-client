@@ -1160,6 +1160,15 @@ class CustomDpIpIrrigationValve(_CustomEntitySurface):
 # ---- text display ----
 
 
+def _repetitions_label(*, repeat: int) -> str:
+    """Return the REPETITIONS label of a count: ``-1`` endless, ``0`` none, ``N`` repeats."""
+    if repeat == -1:
+        return "INFINITE_REPETITIONS"
+    if repeat == 0:
+        return "NO_REPETITION"
+    return f"REPETITIONS_{repeat:03d}"
+
+
 class CustomDpTextDisplay(_CustomEntitySurface):
     """Two-line text-display CDP."""
 
@@ -1228,25 +1237,23 @@ class CustomDpTextDisplay(_CustomEntitySurface):
         """
         Send text to one display line, mirroring aiohomematic's ``CustomDpTextDisplay.send_text``.
 
-        Routes to the daemon's ``write`` service, or to ``write_with_sound``
-        when a sound is given. ``write_with_sound`` carries text and icon only,
-        so colours and alignment are not applied together with a sound. The
-        daemon takes ``interval`` as the decimal string of an integer 1..15.
+        Everything travels in one ``write``, a sound included. The daemon takes
+        the repetitions as the device's REPETITIONS label and ``interval`` as
+        the decimal string of an integer 1..15.
         """
         params: dict[str, Any] = {"id": int(display_id), "text": text}
-        if icon is not None:
-            params["icon"] = icon
-        if sound is None:
-            styling = {"background_color": background_color, "text_color": text_color, "alignment": alignment}
-            params.update({key: value for key, value in styling.items() if value is not None})
-            await self.invoke(operation="write", params=params)
-            return
-        params["sound"] = sound
-        if repeat is not None:
-            params["repeat"] = int(repeat)
-        if interval is not None:
-            params["interval"] = str(int(interval))
-        await self.invoke(operation="write_with_sound", params=params)
+        styling = {
+            "icon": icon,
+            "background_color": background_color,
+            "text_color": text_color,
+            "alignment": alignment,
+        }
+        params.update({key: value for key, value in styling.items() if value is not None})
+        if sound is not None:
+            params["sound"] = sound
+            params["repetitions"] = _repetitions_label(repeat=1 if repeat is None else int(repeat))
+            params["interval"] = str(1 if interval is None else int(interval))
+        await self.invoke(operation="write", params=params)
 
     async def write(self, **params: Any) -> None:
         """Write text to the display, passing through line/content params."""
