@@ -11,22 +11,44 @@ raw value through the unit factor (0 = s, 1 = min, 2 = h), writes pin
 ``DURATION_UNIT`` to seconds and send the integer value. The unique_id
 carries the ``combined`` prefix
 (``loom_combined_<address>_<channel>_duration``).
+
+:class:`CombinedGarageDoorModeDp` shows a garage door's ``DOOR_STATE`` as a
+select and commands the door through its cover, mirroring aiohomematic's
+``CombinedDpGarageDoorMode``.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from openccu_loom_client.canonical import canonical_unique_id
-from openccu_loom_client.compat.aiohomematic.model.generic import BaseDpNumber
+from openccu_loom_client.compat.aiohomematic._upstream import DataPointStateChangedEvent
+from openccu_loom_client.compat.aiohomematic.model.generic import BaseDpNumber, DpSelect
 from openccu_loom_client.wire.rest import DataPointSummary
 
 if TYPE_CHECKING:
+    from openccu_loom_client.compat.aiohomematic._upstream import EventBus as AioEventBus
+    from openccu_loom_client.compat.aiohomematic.model.custom import CustomDpGarage
     from openccu_loom_client.model import DataPoint, Device
     from openccu_loom_client.store import LoomStore
 
 PARAMETER_DURATION_VALUE: Final = "DURATION_VALUE"
 PARAMETER_DURATION_UNIT: Final = "DURATION_UNIT"
+PARAMETER_DOOR_MODE: Final = "DOOR_MODE"
+PARAMETER_DOOR_STATE: Final = "DOOR_STATE"
+
+# The selectable door modes in aiohomematic's order, each with the garage
+# operation that reaches it. An operation missing here (``stop``) leads to no
+# mode.
+_OPERATION_BY_DOOR_MODE: Final[dict[str, str]] = {
+    "CLOSED": "close",
+    "OPEN": "open",
+    "VENTILATION_POSITION": "ventilate",
+}
+_DOOR_MODE_BY_OPERATION: Final[dict[str, str]] = {
+    operation: mode for mode, operation in _OPERATION_BY_DOOR_MODE.items()
+}
 
 # DURATION_UNIT → seconds factor. The wire value is the raw ENUM index
 # (0 = seconds, 1 = minutes, 2 = hours); the option strings cover
@@ -157,6 +179,104 @@ class CombinedDurationDp(BaseDpNumber):
             )
 
 
+class CombinedGarageDoorModeDp(DpSelect):
+    """A garage door's mode (closed, open, ventilation) as a select."""
+
+    def __init__(
+        self,
+        *,
+        store: LoomStore,
+        garage: CustomDpGarage,
+        ha_bus: AioEventBus,
+        translated_name: str | None = None,
+    ) -> None:
+        """Bind the door mode to the garage it reads and commands."""
+        address, channel_no = garage.device_address, garage.summary.channel_no
+        unique_id = canonical_unique_id(
+            serial_suffix=store.serial_suffix,
+            address=f"{address}:{channel_no}",
+            parameter=PARAMETER_DOOR_MODE,
+            prefix="combined",
+        )
+        super().__init__(
+            summary=DataPointSummary.model_validate(
+                {
+                    "parameter": PARAMETER_DOOR_MODE,
+                    "unique_id": unique_id,
+                    "type": "ENUM",
+                    "value_list": list(_OPERATION_BY_DOOR_MODE),
+                    "observed": True,
+                    "operations": {"read": True, "write": True, "event": True},
+                    "translated_name": translated_name,
+                }
+            ),
+            device_address=address,
+            channel_number=channel_no,
+            store=store,
+        )
+        self._garage = garage
+        self._ha_bus = ha_bus
+        self._commanded_mode: str | None = None
+
+    def rebind(self, *, other: CombinedGarageDoorModeDp) -> None:
+        """Take over the garage and the label of a newer build of the same door mode."""
+        self._garage = other._garage
+        self._replace_summary(summary=other.summary)
+
+    def _door_state(self) -> Any:
+        """Return the door's reported state, or ``None`` before the first report."""
+        dp = self._store.get_data_point(
+            address=self.device_address, channel=self.channel_number, parameter=PARAMETER_DOOR_STATE
+        )
+        return dp.value if dp is not None else None
+
+    @property
+    def value(self) -> str | None:
+        """
+        Return the door's mode, or the commanded one while the door reports none.
+
+        A travelling door reports POSITION_UNKNOWN; showing the mode it is
+        heading for keeps the select from dropping to unknown on every move.
+        """
+        state = self._door_state()
+        return state if state in _OPERATION_BY_DOOR_MODE else self._commanded_mode
+
+    @value.setter
+    def value(self, new_value: Any) -> None:
+        """Ignore optimistic writes — the mode always derives from the door."""
+        del new_value
+
+    @property
+    def is_valid(self) -> bool:
+        """Return whether the door has reported a state."""
+        return self._door_state() is not None
+
+    async def send_value(self, *, value: Any, **_kwargs: Any) -> None:
+        """Move the door to the given mode."""
+        if (operation := _OPERATION_BY_DOOR_MODE.get(value)) is None:
+            msg = f"{self.unique_id}: {value!r} is not a door mode"
+            raise ValueError(msg)
+        await self._garage.invoke(operation=operation)
+
+    async def note_operation(self, *, operation: str) -> None:
+        """Keep the mode a garage operation leads to (none after a stop) and have the entity re-read it."""
+        if (mode := _DOOR_MODE_BY_OPERATION.get(operation)) == self._commanded_mode:
+            return
+        self._commanded_mode = mode
+        await self._ha_bus.publish(
+            event=DataPointStateChangedEvent(
+                timestamp=datetime.now(tz=UTC), unique_id=self.unique_id, new_value=self.value
+            )
+        )
+
+    async def load_data_point_value(self, *, call_source: Any = None) -> None:
+        """Re-read the door state from the daemon."""
+        del call_source
+        await self._store.refresh_data_point(
+            address=self.device_address, channel=self.channel_number, parameter=PARAMETER_DOOR_STATE
+        )
+
+
 def channel_has_duration_pair(*, store: LoomStore, address: str, channel_no: int) -> bool:
     """Return whether a channel carries both DURATION_VALUE and DURATION_UNIT."""
     return all(
@@ -166,8 +286,11 @@ def channel_has_duration_pair(*, store: LoomStore, address: str, channel_no: int
 
 
 __all__ = [
+    "PARAMETER_DOOR_MODE",
+    "PARAMETER_DOOR_STATE",
     "PARAMETER_DURATION_UNIT",
     "PARAMETER_DURATION_VALUE",
     "CombinedDurationDp",
+    "CombinedGarageDoorModeDp",
     "channel_has_duration_pair",
 ]
