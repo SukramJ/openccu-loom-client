@@ -780,15 +780,8 @@ class CustomDpGarage(_CoverSurface):
             return _GARAGE_VENT_POSITION
         return super().current_position
 
-    async def invoke(
-        self,
-        *,
-        operation: str,
-        params: dict[str, Any] | None = None,
-        priority: str | None = None,
-    ) -> None:
-        """Run one operation and tell the door mode what was commanded."""
-        await super().invoke(operation=operation, params=params, priority=priority)
+    async def _after_invoke(self, *, operation: str) -> None:
+        """Tell the door mode what was commanded."""
         if self.door_mode is not None:
             await self.door_mode.note_operation(operation=operation)
 

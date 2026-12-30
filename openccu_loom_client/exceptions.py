@@ -238,6 +238,18 @@ class LoomConflictError(LoomHttpError):
     """State conflict — e.g. concurrent modification of a paramset."""
 
 
+class LoomSupersededError(LoomConflictError):
+    """
+    A write to the CCU was not sent because a newer one to the same value was (409, api 21.25.0).
+
+    Nothing failed: the newer value stands. The control paths
+    (``LoomStore.set_value``, ``CustomDataPoint.invoke``, ``DeviceClient``)
+    therefore only log it. It reaches callers of the operations and an editor
+    that writes a paramset through the configuration coordinator, because that
+    edit did not take effect.
+    """
+
+
 class LoomAuthError(LoomHttpError):
     """Missing or invalid credentials (401)."""
 

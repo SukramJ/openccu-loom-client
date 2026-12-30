@@ -34,6 +34,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
 
 from openccu_loom_client.canonical import serial_suffix as canonical_serial_suffix
+from openccu_loom_client.exceptions import LoomSupersededError
 from openccu_loom_client.model import (
     MASTER_ZONE_ID,
     AlarmPanel,
@@ -1417,10 +1418,18 @@ class LoomStore:
         value: Any,
         priority: str | None = None,
     ) -> None:
-        """Translate a domain ``send_value`` into a daemon REST call."""
-        await self._ops_datapoints.set_value(
-            address=address, channel=channel, parameter=parameter, value=value, priority=priority
-        )
+        """
+        Translate a domain ``send_value`` into a daemon REST call.
+
+        A write the daemon did not send because a newer one to the same
+        parameter was is no failure: the newer value stands.
+        """
+        try:
+            await self._ops_datapoints.set_value(
+                address=address, channel=channel, parameter=parameter, value=value, priority=priority
+            )
+        except LoomSupersededError:
+            _LOGGER.debug("Write to %s:%s/%s superseded by a newer one", address, channel, parameter)
 
     async def set_sysvar(self, *, name: str, value: Any) -> None:
         """

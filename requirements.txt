@@ -1,4 +1,4 @@
-aiohomematic==2026.12.14
+aiohomematic==2026.12.15
 aiohttp>=3.14.5
 openccu-data==2026.12.8
 pydantic>=2.14.4

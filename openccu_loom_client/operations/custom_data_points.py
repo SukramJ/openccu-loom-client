@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, ccu_write
 from openccu_loom_client.wire.rest import CustomDPDetail, CustomDPSummary
 
 
@@ -79,9 +79,10 @@ class CustomDataPointsOperations(_OperationsBase):
         # parameters — turn_on, a cover's open, a siren's stop. Nothing
         # noticed because nothing called this until the store started
         # delegating to it; the store had always sent `{}` and said why.
-        await self._transport.request(
-            method="POST",
-            path=f"/devices/{address}/cdps/{quote(name, safe='')}/{quote(operation, safe='')}",
-            json_body=body,
-            allow_retry=False,
-        )
+        with ccu_write():
+            await self._transport.request(
+                method="POST",
+                path=f"/devices/{address}/cdps/{quote(name, safe='')}/{quote(operation, safe='')}",
+                json_body=body,
+                allow_retry=False,
+            )

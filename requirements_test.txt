@@ -4,7 +4,7 @@
 # The compat shim (openccu_loom_client.compat.aiohomematic.central) bridges
 # events onto the real aiohomematic event bus, so its unit tests need the
 # real package installed.
-coverage==7.18.0
+coverage==7.18.1
 mypy==2.5.0
 prek==0.6.2
 pur==7.4.0

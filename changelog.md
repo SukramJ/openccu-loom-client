@@ -1,4 +1,4 @@
-# Version 2026.12.19 (unreleased)
+# Version 2026.12.19 (2026-12-30)
 
 - **Fix: the slats of a blind can be moved again**
   ([homematicip_local#1513](https://github.com/SukramJ/homematicip_local/issues/1513)).
@@ -22,6 +22,14 @@
 - **The door mode of a garage door is a select** (closed, open,
   ventilation), as in aiohomematic. It replaces the sensor "door mode", which
   never had a value.
+- **A command a newer one overtook is no longer shown as an error.** Since
+  openccu-loom 0.129.0 the daemon does not send an older command that still
+  waits when a newer one for the same value is on its way, for example while a
+  dimmer is moved quickly, and answers 409. The newer value stands, so the
+  client only logs it, as aiohomematic does. The new `LoomSupersededError`
+  reaches callers of the operations and an editor that writes a paramset.
+- Wire bindings of openccu-loom 0.129.0 (api 21.26.0).
+- aiohomematic 2026.12.15.
 
 # Version 2026.12.18 (2026-12-30)
 
