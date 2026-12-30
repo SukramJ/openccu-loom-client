@@ -1,3 +1,11 @@
+# Version 2026.12.18 (2026-12-30)
+
+- **`central.device_firmware.get_new_firmware()`** returns the newer device
+  firmware the daemon's daily search at eQ-3 found for the CCU of the entry. It
+  reads the daemon's warning, so it needs no admin token. Empty while
+  `device_firmware.daily_check` is off, which is the default, and with a daemon
+  without that search (0.127.0 and older).
+
 # Version 2026.12.17 (2026-12-30)
 
 - **Device firmware files of a CCU** (openccu-loom ≥ 0.127.0, admin token).

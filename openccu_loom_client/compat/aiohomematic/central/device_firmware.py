@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 __all__ = ["DeviceFirmware"]
 
+_NEW_FIRMWARE_KEY: Final = "warnings.device_firmware"
+
 
 @contextmanager
 def _named_refusals() -> Iterator[None]:
@@ -100,6 +102,23 @@ class DeviceFirmware:
         """Have the daemon fetch the offer ``name`` from eQ-3 and store it."""
         with _named_refusals():
             return await self._client.device_firmware.download_offer(central=self._central(), name=name)
+
+    async def get_new_firmware(self) -> tuple[str, ...]:
+        """
+        Return the newer firmware the daemon's daily search found, as ``<type> <version>``.
+
+        Unlike :meth:`get_offers` this contacts nobody and needs no admin token:
+        it reads the daemon's warning. It is empty while the operator has the
+        search switched off (the default), after they silenced the warning, and
+        with a daemon that has no such search.
+        """
+        if not self.is_supported:
+            return ()
+        central = self._central()
+        for warning in await self._client.warnings.list_warnings():
+            if warning.message_key == _NEW_FIRMWARE_KEY and warning.central == central and not warning.silenced:
+                return tuple(filter(None, (warning.args or {}).get("firmware", "").split(", ")))
+        return ()
 
     def _central(self) -> str:
         """Return the daemon's name of the CCU."""
