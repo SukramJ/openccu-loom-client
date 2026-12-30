@@ -5,6 +5,11 @@
   Home Assistant sets the slats without a position. `set_position()` of a cover
   required one and raised a `TypeError`; it is now optional, as in
   aiohomematic.
+- **Fix: text with a sound reaches an HmIP-WRCD again**
+  ([homematicip_local#1514](https://github.com/SukramJ/homematicip_local/issues/1514)).
+  `send_text()` called an operation the daemon does not offer and got
+  `Unknown operation`. It now sends the sound with `write`, so colours and
+  alignment apply together with a sound too.
 
 # Version 2026.12.18 (2026-12-30)
 

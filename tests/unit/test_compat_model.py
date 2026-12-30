@@ -609,15 +609,58 @@ class TestTextDisplaySendText:
         await dp.send_text(text="Hallo")
         assert transport.calls[-1][2] == {"params": {"id": 1, "text": "Hallo"}}
 
-    async def test_send_text_with_sound_invokes_write_with_sound(self) -> None:
-        dp, transport = _cdp_instance(
-            kind="text_display", category="text_display", supported=("write", "write_with_sound")
+    async def test_send_text_with_sound_goes_through_write(self) -> None:
+        """
+        A sound travels with ``write``, beside the row's colours and alignment.
+
+        The daemon's REST and WebSocket dispatcher knows no ``write_with_sound``
+        and answers it with 400 "Unknown operation"; its ``write`` reads the
+        sound, the REPETITIONS label and INTERVAL as a decimal string.
+        """
+        dp, transport = _cdp_instance(kind="text_display", category="text_display", supported=("write",))
+        await dp.send_text(
+            text="Alarm",
+            icon="ICON_BELL",
+            background_color="BLACK",
+            text_color="WHITE",
+            alignment="LEFT",
+            sound="SOUND_LONG",
+            repeat=3,
+            interval=5,
         )
-        await dp.send_text(text="Alarm", display_id=1, sound="SOUND_LONG", repeat=3, interval=5)
+        assert len(transport.calls) == 1
         _method, path, body = transport.calls[-1]
-        assert path.endswith("/cdps/text_display/write_with_sound")
-        # The daemon takes INTERVAL as the decimal string of an integer 1..15.
-        assert body == {"params": {"id": 1, "text": "Alarm", "sound": "SOUND_LONG", "repeat": 3, "interval": "5"}}
+        assert path.endswith("/cdps/text_display/write")
+        assert body == {
+            "params": {
+                "id": 1,
+                "text": "Alarm",
+                "icon": "ICON_BELL",
+                "background_color": "BLACK",
+                "text_color": "WHITE",
+                "alignment": "LEFT",
+                "sound": "SOUND_LONG",
+                "repetitions": "REPETITIONS_003",
+                "interval": "5",
+            }
+        }
+
+    @pytest.mark.parametrize(
+        ("repeat", "label"),
+        [
+            (None, "REPETITIONS_001"),
+            (-1, "INFINITE_REPETITIONS"),
+            (0, "NO_REPETITION"),
+            (14, "REPETITIONS_014"),
+        ],
+    )
+    async def test_send_text_sound_repetitions(self, repeat: int | None, label: str) -> None:
+        """An omitted repeat and interval are 1, the defaults of aiohomematic."""
+        dp, transport = _cdp_instance(kind="text_display", category="text_display", supported=("write",))
+        await dp.send_text(text="Alarm", sound="SOUND_LONG", repeat=repeat)
+        assert transport.calls[-1][2] == {
+            "params": {"id": 1, "text": "Alarm", "sound": "SOUND_LONG", "repetitions": label, "interval": "1"}
+        }
 
 
 class TestGenericSetOnTime:
