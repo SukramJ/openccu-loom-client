@@ -360,7 +360,7 @@ class CustomDPSummary(BaseModel):
     )
     state: dict[str, Any] | None = Field(
         None,
-        description="Live state snapshot from the Custom-DP — the same semantic\nkeys the WS `custom_data_point.state_changed` event carries\n(`is_locked`, `hvac_mode`, `brightness`, …). Lets clients\nseed entity state at bootstrap without one extra\nround-trip per CDP.\n",
+        description="Live state snapshot from the Custom-DP — the same semantic\nkeys the WS `custom_data_point.state_changed` event carries\n(`is_locked`, `hvac_mode`, `brightness`, …). Lets clients\nseed entity state at bootstrap without one extra\nround-trip per CDP.\n\nA `cover_blind` of a HmIP blind actuator carries\n`operation_mode` (`SHUTTER` or `BLIND`), the setting of its\nchannel on the CCU. In `SHUTTER` the actuator drives a\nroller shutter and has no slats to tilt. The key is absent\nfor a blind without the setting and while the CCU has not\nreported it.\n",
     )
     unique_id: str = Field(
         ...,
@@ -1440,7 +1440,7 @@ class InterfaceState(BaseModel):
     connected: bool
     interface: str
     central_id: str | None = None
-    host: str | None = None
+    host: str | None = Field(None, description="Address of the CCU. Absent for a caller that is not an administrator.")
     note: str | None = None
     pairing: InterfacePairing | None = None
     duty_cycle: int | None = Field(
@@ -1495,6 +1495,30 @@ class Identity(BaseModel):
 class UserListEntry(BaseModel):
     username: str
     role: Role1
+
+
+class SessionScheme(_TolerantStrEnum):
+    session = "session"
+    oidc = "oidc"
+
+
+class SessionRole(_TolerantStrEnum):
+    admin = "admin"
+    operator = "operator"
+    viewer = "viewer"
+
+
+class SessionPrincipal(BaseModel):
+    scheme: SessionScheme
+    subject: str
+    role: SessionRole
+    sessions: int = Field(..., ge=1)
+    since: AwareDatetime = Field(..., description="When the newest session began")
+    until: AwareDatetime = Field(..., description="When the last session ends at the latest")
+
+
+class EndSessionsResponse(BaseModel):
+    ended: int = Field(..., description="Number of sessions ended", ge=0)
 
 
 class TokenListEntry(BaseModel):
@@ -1896,7 +1920,7 @@ class AlarmPanelEntity(BaseModel):
     )
     code_disarm_required: bool = Field(
         ...,
-        description="Effective per-zone code requirement for disarming, and for\nchanging the mode of a zone that is not disarmed; same\nderivation and master aggregation as `code_arm_required`.\n",
+        description="Effective per-zone code requirement for disarming, and for\nchanging the mode of a zone that is not disarmed; same\nderivation and master aggregation as `code_arm_required`, with\none difference: a zone set to always require a code reports\n`true` also while it has no valid pin code. A source without a\nlogin of its own cannot disarm it then.\n",
     )
 
 
