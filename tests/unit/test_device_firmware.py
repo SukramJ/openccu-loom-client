@@ -19,7 +19,7 @@ from openccu_loom_client.exceptions import (
     LoomTransportError,
     LoomUnsupportedOperationError,
 )
-from openccu_loom_client.operations import DeviceFirmwareOperations
+from openccu_loom_client.operations import DeviceFirmwareOperations, WarningsOperations
 from openccu_loom_client.transport import HttpTransport
 from openccu_loom_client.wire import DAEMON_API_VERSION
 from openccu_loom_client.wire.rest import SystemCCUEntry
@@ -60,6 +60,7 @@ def _entry(*, features: dict[str, Any]) -> SystemCCUEntry:
 class _Client:
     def __init__(self, *, transport: HttpTransport) -> None:
         self.device_firmware = DeviceFirmwareOperations(transport=transport)
+        self.warnings = WarningsOperations(transport=transport)
 
 
 def _facade(*, transport: HttpTransport, features: dict[str, Any]) -> DeviceFirmware:
@@ -183,3 +184,29 @@ async def test_a_slow_change_outlasts_the_request_timeout(mock_daemon: MockDaemo
 
 def _fields(*, config: LoomConfig) -> dict[str, Any]:
     return {name: getattr(config, name) for name in config.__dataclass_fields__}
+
+
+async def test_new_firmware_is_the_warning_of_this_ccu(http: tuple[HttpTransport, MockDaemon]) -> None:
+    """Another CCU's warning, a silenced one and other warnings do not count."""
+    transport, daemon = http
+    warning = {
+        "id": "device-firmware:ccu 1",
+        "severity": "warning",
+        "central": "ccu 1",
+        "message_key": "warnings.device_firmware",
+        "args": {"central": "ccu 1", "count": "2", "firmware": "HmIP-FSM 1.22.8, HmIP-SAM 1.4.6"},
+        "silenced": False,
+    }
+    found = ("HmIP-FSM 1.22.8", "HmIP-SAM 1.4.6")
+    firmware = _facade(transport=transport, features=_OFFERED)
+    payload: dict[str, Any] = {}
+    daemon.get("/api/v1/warnings", payload=payload)
+    for change, expected in (
+        ({}, found),
+        ({"central": "ccu 2"}, ()),
+        ({"silenced": True}, ()),
+        ({"message_key": "warnings.service_messages"}, ()),
+    ):
+        payload["items"] = [{**warning, **change}]
+        assert await firmware.get_new_firmware() == expected, change
+    assert await _facade(transport=transport, features={}).get_new_firmware() == ()
