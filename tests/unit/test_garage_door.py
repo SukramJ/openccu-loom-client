@@ -16,6 +16,7 @@ from openccu_loom_client.compat.aiohomematic.central.refresh import install_refr
 from openccu_loom_client.compat.aiohomematic.model.combined import CombinedGarageDoorModeDp
 from openccu_loom_client.compat.aiohomematic.model.custom import CustomDpGarage
 from openccu_loom_client.events import DataPointValueChangedEvent, DeviceAvailabilityChangedEvent, EventBus
+from openccu_loom_client.exceptions import LoomSupersededError
 from openccu_loom_client.store import LoomStore
 from openccu_loom_client.wire.enums import DataPointCategory
 from openccu_loom_client.wire.rest import CalculatedDPSummary, WsEnvelopeKind as Kind
@@ -184,6 +185,21 @@ class TestGarageDoorMode:
         assert door_mode.value is None
         await adapter._looper.block_till_done()
         assert seen == [_UNIQUE_ID, _UNIQUE_ID]
+
+    async def test_an_overtaken_command_does_not_change_the_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The daemon answered 409 because a newer command went out: that one's mode stands."""
+        store = _garage_store(door_state=None)
+        _record_operations(store, monkeypatch)
+        _adapter, door_mode = await _door_mode(store)
+        await _garage(store).close()
+        assert door_mode.value == "CLOSED"
+
+        async def overtaken(**_kwargs: Any) -> None:
+            raise LoomSupersededError(status=409)
+
+        monkeypatch.setattr(store, "invoke_custom_data_point", overtaken)
+        await _garage(store).open()
+        assert door_mode.value == "CLOSED"
 
     async def test_second_pass_keeps_the_instance(self) -> None:
         store = _garage_store()

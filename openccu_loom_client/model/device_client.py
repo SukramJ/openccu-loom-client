@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
-from openccu_loom_client.exceptions import LoomUnsupportedOperationError
+from openccu_loom_client.exceptions import LoomSupersededError, LoomUnsupportedOperationError
 from openccu_loom_client.operations.datapoints import DataPointsOperations
 from openccu_loom_client.operations.links import LinksOperations
 
@@ -66,7 +66,10 @@ class DeviceClient:
     async def set_value(self, *, channel_address: str, parameter: str, value: Any, **_kwargs: Any) -> None:
         """Write a single data-point value (``ParamsetKey.VALUES``)."""
         address, channel = _split_channel_address(channel_address=channel_address)
-        await self._datapoints.set_value(address=address, channel=channel, parameter=parameter, value=value)
+        try:
+            await self._datapoints.set_value(address=address, channel=channel, parameter=parameter, value=value)
+        except LoomSupersededError:
+            _LOGGER.debug("Write to %s:%s/%s superseded by a newer one", address, channel, parameter)
 
     async def get_value(self, *, channel_address: str, parameter: str, **_kwargs: Any) -> Any:
         """Read a single data-point value (``ParamsetKey.VALUES``)."""
@@ -110,7 +113,10 @@ class DeviceClient:
             raise ValueError("put_paramset requires paramset_key (or paramset_key_or_link_address)")
         token = _paramset_token(paramset_key=selector)
         if token in _PARAMSET_KEYS:
-            await self._datapoints.put_paramset(address=channel_address, paramset_key=token, values=values)
+            try:
+                await self._datapoints.put_paramset(address=channel_address, paramset_key=token, values=values)
+            except LoomSupersededError:
+                _LOGGER.debug("Write to the %s paramset of %s superseded by a newer one", token, channel_address)
             return
         await self._links.put_link_paramset(address=channel_address, peer=token, values=values)
 

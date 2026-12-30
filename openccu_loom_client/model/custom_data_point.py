@@ -26,13 +26,17 @@ needs no Python change at all.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import logging
+from typing import TYPE_CHECKING, Any, Final
 
+from openccu_loom_client.exceptions import LoomSupersededError
 from openccu_loom_client.wire.rest import CustomDPSummary
 
 if TYPE_CHECKING:
     from openccu_loom_client.model.device import Device
     from openccu_loom_client.store import LoomStore
+
+_LOGGER: Final = logging.getLogger(__name__)
 
 
 class CustomDataPoint:
@@ -134,14 +138,25 @@ class CustomDataPoint:
         daemon validates them and 422s on unknown operations. We let
         the caller pass any string so future daemon-side additions
         don't need a client release.
+
+        An operation the daemon did not send because a newer command was is
+        no failure: the newer one stands.
         """
-        await self._store.invoke_custom_data_point(
-            address=self._device_address,
-            name=self.name,
-            operation=operation,
-            params=params,
-            priority=priority,
-        )
+        try:
+            await self._store.invoke_custom_data_point(
+                address=self._device_address,
+                name=self.name,
+                operation=operation,
+                params=params,
+                priority=priority,
+            )
+        except LoomSupersededError:
+            _LOGGER.debug("%s of %s/%s superseded by a newer command", operation, self._device_address, self.name)
+            return
+        await self._after_invoke(operation=operation)
+
+    async def _after_invoke(self, *, operation: str) -> None:
+        """React to an operation the daemon has sent; does nothing by default."""
 
     # ---- mutation hooks (called by the store) ----
 

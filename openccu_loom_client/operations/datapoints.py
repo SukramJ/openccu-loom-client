@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, ccu_write
 from openccu_loom_client.wire.rest import Query, ValuesBatchRequest
 
 
@@ -35,12 +35,13 @@ class DataPointsOperations(_OperationsBase):
         body: dict[str, Any] = {"value": value}
         if priority is not None:
             body["priority"] = priority
-        await self._transport.request(
-            method="PUT",
-            path=f"/devices/{address}/channels/{channel}/data-points/{parameter}/value",
-            json_body=body,
-            allow_retry=True,
-        )
+        with ccu_write():
+            await self._transport.request(
+                method="PUT",
+                path=f"/devices/{address}/channels/{channel}/data-points/{parameter}/value",
+                json_body=body,
+                allow_retry=True,
+            )
 
     # ---- bulk read ----
 
@@ -137,9 +138,10 @@ class DataPointsOperations(_OperationsBase):
         atomic writes (cover position + tilt, light brightness +
         colour, …).
         """
-        await self._transport.request(
-            method="PUT",
-            path=f"/devices/{address}/paramsets/{paramset_key}",
-            json_body=values,
-            allow_retry=True,
-        )
+        with ccu_write():
+            await self._transport.request(
+                method="PUT",
+                path=f"/devices/{address}/paramsets/{paramset_key}",
+                json_body=values,
+                allow_retry=True,
+            )

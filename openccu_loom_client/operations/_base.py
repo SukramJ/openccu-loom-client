@@ -5,14 +5,39 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel
+
+from openccu_loom_client.exceptions import LoomConflictError, LoomSupersededError
 
 if TYPE_CHECKING:
     from openccu_loom_client.transport.http import HttpTransport
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+@contextmanager
+def ccu_write() -> Iterator[None]:
+    """
+    Raise the 409 of a write to the CCU as :class:`LoomSupersededError`.
+
+    On the routes that write values to the CCU, the daemon answers 409 only
+    for a write a newer one overtook. A locked channel or a missing edit lock
+    has the same problem type ``conflict`` with status 423 and stays a plain
+    :class:`LoomConflictError`.
+    """
+    try:
+        yield
+    except LoomConflictError as err:
+        if err.status != HTTPStatus.CONFLICT:
+            raise
+        raise LoomSupersededError(
+            status=err.status, problem=err.problem, raw_body=err.raw_body, method=err.method, url=err.url
+        ) from err
 
 
 class _OperationsBase:
