@@ -1,3 +1,11 @@
+# Version 2026.12.19 (unreleased)
+
+- **Fix: the slats of a blind can be moved again**
+  ([homematicip_local#1513](https://github.com/SukramJ/homematicip_local/issues/1513)).
+  Home Assistant sets the slats without a position. `set_position()` of a cover
+  required one and raised a `TypeError`; it is now optional, as in
+  aiohomematic.
+
 # Version 2026.12.18 (2026-12-30)
 
 - **`central.device_firmware.get_new_firmware()`** returns the newer device

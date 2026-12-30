@@ -685,13 +685,14 @@ class _CoverSurface(_CustomEntitySurface):
     async def set_position(
         self,
         *,
-        position: int,
+        position: int | None = None,
         tilt_position: int | None = None,
         collector: Any = None,
         **_kwargs: Any,
     ) -> None:
-        """Move the cover to the given position (0-100)."""
-        await self.invoke(operation="set_position", params={"position": position / 100.0})
+        """Move the cover to the given position (0-100); without one nothing is sent."""
+        if position is not None:
+            await self.invoke(operation="set_position", params={"position": position / 100.0})
 
 
 class CustomDpCover(_CoverSurface):
@@ -714,13 +715,14 @@ class CustomDpBlind(CustomDpCover):
     async def set_position(
         self,
         *,
-        position: int,
+        position: int | None = None,
         tilt_position: int | None = None,
         collector: Any = None,
         **_kwargs: Any,
     ) -> None:
-        """Move the cover to the given position (0-100) and optional tilt position (0-100)."""
-        await self.invoke(operation="set_position", params={"position": position / 100.0})
+        """Move the cover to the given position (0-100) and tilt position (0-100); an axis left out stays."""
+        if position is not None:
+            await self.invoke(operation="set_position", params={"position": position / 100.0})
         if tilt_position is not None:
             await self.invoke(operation="set_tilt", params={"tilt": tilt_position / 100.0})
 
