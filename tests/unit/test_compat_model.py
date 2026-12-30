@@ -26,6 +26,7 @@ from aiohomematic.const import (
     ForcedDeviceAvailability,
     ParamsetKey,
 )
+import pytest
 
 from openccu_loom_client.bridge import bind_ws_events_to_store
 from openccu_loom_client.compat.aiohomematic.central import CentralConfig
@@ -478,6 +479,22 @@ class TestCustomDeepParity:
         paths = [c[1] for c in transport.calls]
         assert any(p.endswith("/set_position") for p in paths)
         assert any(p.endswith("/set_tilt") for p in paths)
+
+    async def test_blind_set_position_tilt_only_leaves_the_position_alone(self) -> None:
+        """The integration moves the slats with ``set_position(tilt_position=…)`` (homematicip_local#1513)."""
+        dp, transport = _cdp_instance(
+            kind="cover_blind",
+            category="cover",
+            state={"current_position": 50, "current_tilt_position": 10},
+        )
+        await dp.set_position(tilt_position=30)
+        assert [(c[1].rsplit("/", 1)[-1], c[2]) for c in transport.calls] == [("set_tilt", {"params": {"tilt": 0.3}})]
+
+    @pytest.mark.parametrize("kind", ["cover", "cover_blind", "cover_garage"])
+    async def test_cover_set_position_without_target_sends_nothing(self, kind: str) -> None:
+        dp, transport = _cdp_instance(kind=kind, category="cover", state={"current_position": 50})
+        await dp.set_position()
+        assert transport.calls == []
 
     # ---- G1: light HS colour read-back ----
 
