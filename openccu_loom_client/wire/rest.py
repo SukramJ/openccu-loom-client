@@ -1030,7 +1030,7 @@ class DataPointSummary(BaseModel):
     )
     label_omitted: bool | None = Field(
         None,
-        description='True when the parameter is flagged "primary" in the embedded\ntranslation_custom catalogue (translation key present, value\nempty). The entity is then named after the channel:\n`translated_name` holds the collapsed channel-level name,\nfalling back to the device name when empty (MQTT discovery\ninstead emits `name: null`).\n',
+        description='True when the parameter is flagged "primary" in the embedded\ntranslation_custom catalogue (translation key present, value\nempty). The entity is then named after the channel:\n`translated_name` holds the collapsed channel-level name,\nas in MQTT discovery; when it is empty, the device name\nstands alone.\n',
     )
     control: str | None = Field(
         None,
