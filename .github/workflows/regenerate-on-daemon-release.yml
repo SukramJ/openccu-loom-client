@@ -138,6 +138,7 @@ jobs:
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
 
           gh pr create \
+            --head "$BRANCH" \
             --title "Regenerate wire bindings from openccu-loom ${DAEMON_TAG}" \
             --body "Automated regeneration from the daemon release \`${DAEMON_TAG}\` (daemon api \`${API_VERSION}\`).
 

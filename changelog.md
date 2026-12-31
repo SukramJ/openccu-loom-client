@@ -52,6 +52,8 @@ Data:
 - The device editor relay checks a call on the path the daemon routes on, and
   passes on only the headers the editor needs.
 - Raise aiohomematic to 2026.12.17 and openccu-data to 2026.12.14.
+- Wire bindings of openccu-loom 0.131.0 (API 21.29.0): the manifest of the device
+  editor carries the signature of the release.
 
 # Version 2026.12.20 (2026-12-31)
 
