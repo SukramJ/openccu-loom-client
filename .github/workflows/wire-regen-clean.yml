@@ -37,6 +37,10 @@ jobs:
           set -euo pipefail
           if [[ "${HEAD_REF}" == regen/daemon-* ]]; then
             TAG="${HEAD_REF#regen/daemon-}"
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::the branch name holds no daemon release tag"
+              exit 1
+            fi
             echo "is_regen=true" >> "$GITHUB_OUTPUT"
             echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
             echo "Regeneration PR for daemon ${TAG} — will verify it is reproducible"
@@ -47,30 +51,36 @@ jobs:
 
       - name: Checkout client repo
         if: steps.detect.outputs.is_regen == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Checkout daemon at the branch's tag
         if: steps.detect.outputs.is_regen == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: SukramJ/openccu-loom
-          ref: ${{ steps.detect.outputs.tag }}
+          ref: refs/tags/${{ steps.detect.outputs.tag }}
           path: openccu-loom
+          persist-credentials: false
 
       - name: Set up Python
         if: steps.detect.outputs.is_regen == 'true'
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
           cache: 'pip'
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: requirements_generate.txt
 
-      - name: Install package + dev tooling
+      - name: Install generation tooling
         if: steps.detect.outputs.is_regen == 'true'
-        run: pip install -e '.[dev]'
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r requirements_generate.txt
 
       - name: Regenerate and assert no drift
         if: steps.detect.outputs.is_regen == 'true'
+        env:
+          DAEMON_TAG: ${{ steps.detect.outputs.tag }}
         run: |
           set -euo pipefail
           make generate OPENCCU_LOOM_REPO=openccu-loom
@@ -78,9 +88,9 @@ jobs:
           # to datamodel-codegen precisely so the output is byte-stable, and two
           # consecutive runs are identical. A diff is real drift.
           if ! git diff --quiet -- openccu_loom_client/wire/; then
-            echo "::error::make generate from daemon ${{ steps.detect.outputs.tag }} produced a diff — the committed modules are not reproducible. Re-run 'make generate' and commit; do not hand-edit anything under wire/."
+            echo "::error::make generate from daemon ${DAEMON_TAG} produced a diff — the committed modules are not reproducible. Re-run 'make generate' and commit; do not hand-edit anything under wire/."
             git --no-pager diff --stat -- openccu_loom_client/wire/
             git --no-pager diff -- openccu_loom_client/wire/
             exit 1
           fi
-          echo "wire/ is reproducible from daemon ${{ steps.detect.outputs.tag }}"
+          echo "wire/ is reproducible from daemon ${DAEMON_TAG}"

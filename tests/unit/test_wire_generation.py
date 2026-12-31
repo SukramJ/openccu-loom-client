@@ -326,3 +326,19 @@ class TestEditorComponentManifest:
             EditorComponentManifest.model_validate(
                 {"module_url": "/app/component/editor-3f9a.js", "hash": "3f9a", "routes": ["/devices", "/audit"]}
             )
+
+
+@pytest.mark.parametrize(
+    ("name", "go_name"),
+    [("Kind", "KindA = 1\nimport os"), ("Kind(str)", "KindA")],
+)
+def test_enum_generator_writes_identifiers_only(name: str, go_name: str) -> None:
+    """A name that is no identifier ends the generation instead of becoming source text."""
+    path = Path(__file__).resolve().parents[2] / "script" / "gen" / "gen_enums.py"
+    spec = importlib.util.spec_from_file_location("gen_enums_names", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(ValueError, match="not an identifier"):
+        module.to_class(name, [{"go_name": go_name, "wire_value": "a"}])

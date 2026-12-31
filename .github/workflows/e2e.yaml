@@ -17,30 +17,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout client
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: openccu-loom-client
+          persist-credentials: false
 
       # The daemon and godevccu are checked out as siblings so the
       # daemon's `replace github.com/SukramJ/godevccu => ../godevccu`
-      # resolves. A PAT (secret LOOM_REPOS_TOKEN) is used when the repos
-      # are private; for public repos the default token suffices.
+      # resolves.
       - name: Checkout daemon
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: SukramJ/openccu-loom
           path: openccu-loom
-          token: ${{ secrets.LOOM_REPOS_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Checkout godevccu
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: SukramJ/godevccu
           path: godevccu
-          token: ${{ secrets.LOOM_REPOS_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7.1.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: openccu-loom/go.mod
 
@@ -51,7 +51,7 @@ jobs:
           go build -o bin/godevccu-e2e ./cmd/godevccu-e2e
 
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
 
