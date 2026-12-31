@@ -330,7 +330,7 @@ class CustomDPDetail(BaseModel):
     channel_no: int = Field(..., description="Primary CCU channel the Custom-DP is materialised on.")
     state: dict[str, Any] | None = Field(
         ...,
-        description="Live state snapshot — the same semantic keys the WS\n`custom_data_point.state_changed` event carries (`is_locked`,\n`hvac_mode`, `brightness`, …). Null when the Custom-DP reports no\nstate.\n",
+        description="Live state snapshot — the same semantic keys the WS\n`custom_data_point.state_changed` event carries (`is_locked`,\n`hvac_mode`, `brightness`, …). Null when the Custom-DP reports no\nstate. A main value the CCU has not reported yet is null, see\n`CustomDPSummary.state`.\n",
     )
 
 
@@ -360,7 +360,7 @@ class CustomDPSummary(BaseModel):
     )
     state: dict[str, Any] | None = Field(
         None,
-        description="Live state snapshot from the Custom-DP — the same semantic\nkeys the WS `custom_data_point.state_changed` event carries\n(`is_locked`, `hvac_mode`, `brightness`, …). Lets clients\nseed entity state at bootstrap without one extra\nround-trip per CDP.\n\nA `cover_blind` of a HmIP blind actuator carries\n`operation_mode` (`SHUTTER` or `BLIND`), the setting of its\nchannel on the CCU. In `SHUTTER` the actuator drives a\nroller shutter and has no slats to tilt. The key is absent\nfor a blind without the setting and while the CCU has not\nreported it.\n",
+        description='Live state snapshot from the Custom-DP — the same semantic\nkeys the WS `custom_data_point.state_changed` event carries\n(`is_locked`, `hvac_mode`, `brightness`, …). Lets clients\nseed entity state at bootstrap without one extra\nround-trip per CDP.\n\nThe main value of an entity is always there and null until the\nCCU has reported it: `is_locked` and `lock_state` of a lock,\n`state` of a siren, sound player, light and cover, `is_open`\nand `current_level_pct` of a valve, `current_position`,\n`current_tilt_position` and `tilt_level` of a cover. Null\nmeans "not known", never "off", "closed" or "unlocked". A\nswitch leaves `is_on` out instead, and a thermostat has\ndefaults for its modes.\n\nA `cover_blind` of a HmIP blind actuator carries\n`operation_mode` (`SHUTTER` or `BLIND`), the setting of its\nchannel on the CCU. In `SHUTTER` the actuator drives a\nroller shutter and has no slats to tilt. The key is absent\nfor a blind without the setting and while the CCU has not\nreported it.\n',
     )
     unique_id: str = Field(
         ...,
@@ -5629,6 +5629,15 @@ class EditorComponentManifest(BaseModel):
     routes: list_aliased[EditorRoute] = Field(
         ...,
         description="The calls the editor makes. A relay forwards a call only when one\nentry covers it: the method matches and the prefix covers the\npath below /api/v1.\n",
+    )
+    signature: str | None = Field(
+        None,
+        description="Base64 Ed25519 signature (64 bytes) of a release over the UTF-8\nbytes of `openccu-loom-editor-v1`, a line feed and `hash`, with\nno line feed at the end. Absent when the daemon is not a\nrelease build. A client that checks it computes the hash from\nthe bytes it fetched.\n",
+    )
+    signature_key_id: str | None = Field(
+        None,
+        description="Short name of the key `signature` was made with. Present\nexactly when `signature` is.\n",
+        examples=["editor-1"],
     )
 
 
