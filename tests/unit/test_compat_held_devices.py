@@ -88,6 +88,7 @@ async def _started(
     for target, attr in (
         (central.client_coordinator, "refresh"),
         (central._client, "wait_until_ready"),
+        (central._client, "subscribe_events"),
         (central._client, "start_events"),
         (central, "_bootstrap_model"),
         (central.query_facade, "prefetch_un_ignore_candidates"),

@@ -646,7 +646,7 @@ class TestTransportSecurityHardening:
         mock_daemon.get("/api/v1/info", payload=_INFO_RESPONSE)
         mock_daemon.get("/api/v1/backup", body=b"x" * 4096)
         await transport.connect()
-        with pytest.raises(LoomTransportError, match="download cap"):
+        with pytest.raises(LoomTransportError, match="larger than"):
             await transport.request_bytes(method="GET", path="/backup", max_bytes=1024)
         await transport.close()
 

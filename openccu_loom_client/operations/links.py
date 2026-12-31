@@ -26,7 +26,7 @@ import contextlib
 from typing import Any
 
 from openccu_loom_client.exceptions import BaseLoomException
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.operations.sessions import SessionsOperations
 from openccu_loom_client.wire.rest import AddLinkRequest, CentralLinksStatus, Link
 
@@ -44,7 +44,7 @@ class LinksOperations(_OperationsBase):
         """
         return await self._request_list(
             method="GET",
-            path=f"/devices/{address}/links",
+            path=f"/devices/{path_segment(address)}/links",
             params={"locale": locale},
             model=Link,
         )
@@ -73,7 +73,7 @@ class LinksOperations(_OperationsBase):
         )
         await self._transport.request(
             method="POST",
-            path=f"/devices/{address}/links",
+            path=f"/devices/{path_segment(address)}/links",
             json_body=self._to_json_body(body),
             allow_retry=False,
         )
@@ -87,7 +87,7 @@ class LinksOperations(_OperationsBase):
         """
         await self._transport.request(
             method="DELETE",
-            path=f"/devices/{address}/links",
+            path=f"/devices/{path_segment(address)}/links",
             params={"sender": sender, "receiver": receiver},
             allow_retry=True,
         )
@@ -100,7 +100,7 @@ class LinksOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/link-ps/{peer}",
+            path=f"/devices/{path_segment(address)}/link-ps/{path_segment(peer)}",
         )
         return dict(payload or {})
 
@@ -122,7 +122,7 @@ class LinksOperations(_OperationsBase):
         try:
             await self._transport.request(
                 method="PUT",
-                path=f"/devices/{address}/link-ps/{peer}",
+                path=f"/devices/{path_segment(address)}/link-ps/{path_segment(peer)}",
                 json_body=values,
                 headers={"X-Edit-Token": token} if token else None,
                 allow_retry=True,
@@ -153,7 +153,7 @@ class LinksOperations(_OperationsBase):
         """
         return await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/linkable-channels",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/linkable-channels",
             params={"role": role, "interface": interface, "locale": locale},
         )
 
@@ -167,7 +167,7 @@ class LinksOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/central-links",
+            path=f"/devices/{path_segment(address)}/central-links",
         )
         return CentralLinksStatus.model_validate(payload)
 
@@ -181,7 +181,7 @@ class LinksOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/devices/{address}/central-links",
+            path=f"/devices/{path_segment(address)}/central-links",
             allow_retry=False,
         )
 
@@ -193,7 +193,7 @@ class LinksOperations(_OperationsBase):
         """
         await self._transport.request(
             method="DELETE",
-            path=f"/devices/{address}/central-links",
+            path=f"/devices/{path_segment(address)}/central-links",
             allow_retry=True,
         )
 

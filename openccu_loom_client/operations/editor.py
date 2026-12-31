@@ -37,7 +37,7 @@ from openccu_loom_client.exceptions import (
     LoomNotFoundError,
 )
 from openccu_loom_client.on_behalf_of import ON_BEHALF_OF_HEADER
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, once_headers
 from openccu_loom_client.operations.system import SystemOperations
 from openccu_loom_client.transport.http import DEVICE_CENTRAL_QUERY
 from openccu_loom_client.transport.ws import WsTransport
@@ -56,25 +56,14 @@ _MODULE_SUFFIX: Final = ".js"
 # buffer.
 _MODULE_MAX_BYTES: Final = 16 * 1024 * 1024
 
-# Headers a relayed call never carries from the component, compared
-# case-insensitively:
-# - the credential headers the transport sets itself — ``Authorization``
-#   (the daemon credential, and behind an openccu-lite box the box token,
-#   ``BoxIngressConfig.apply_to_headers``) and ``Cookie`` — so the component
-#   can neither displace nor duplicate them;
-# - ``Host`` and the framing headers, which describe the component's request
-#   to the relay, not this one; aiohttp sets them for the request it sends;
-# - ``X-On-Behalf-Of``, which names the person only the relay knows.
-_STRIPPED_HEADERS: Final = frozenset(
-    {
-        "authorization",
-        "cookie",
-        "host",
-        "content-length",
-        "transfer-encoding",
-        "connection",
-        ON_BEHALF_OF_HEADER.lower(),
-    }
+# The headers a relayed call carries from the component, compared
+# case-insensitively. Everything else is left out: the credential headers, the
+# host and the framing are the transport's, and ``X-On-Behalf-Of`` names the
+# person only the relay knows. The editor itself sends ``Content-Type`` and
+# ``X-Edit-Token``, without which the daemon refuses a configuration write
+# (openccu-loom ``assets/ui/src/lib/api/client.ts``).
+_FORWARDED_HEADERS: Final = frozenset(
+    {"accept", "accept-language", "content-type", "idempotency-key", "if-match", "x-edit-token"}
 )
 
 # Path segments that would move a call out of the route that covered it.
@@ -129,6 +118,21 @@ def route_allowed(*, routes: Iterable[EditorRoute], method: str, path: str) -> b
             continue
         if all(segments[i] != "" if seg == "*" else seg == segments[i] for i, seg in enumerate(want)):
             return True
+    return False
+
+
+def _writes_values(*, method: str, path: str) -> bool:
+    """
+    Report whether a decoded call writes control values.
+
+    Wire: ``PUT …/data-points/{param}/value`` and ``PUT …/paramsets/VALUES``.
+    Either can press a button, and the relay does not know the parameter's type.
+    """
+    match path.split("/"):
+        case [*_, "data-points", _, "value"]:
+            return method.upper() == "PUT"
+        case [*_, "paramsets", key]:
+            return method.upper() == "PUT" and key.upper() == "VALUES"
     return False
 
 
@@ -248,34 +252,50 @@ class EditorOperations(_OperationsBase):
         The call is refused with :class:`LoomEditorRouteRefusedError`, and
         nothing is sent, when no entry of ``routes`` covers it
         (:func:`route_allowed`) or the path holds a ``.`` / ``..`` segment.
+        Both are checked on the path as given and on the decoded one, because
+        the daemon routes on the decoded path (openccu-loom
+        ``internal/north/rest/routing_decode.go``): an encoded ``/`` separates
+        segments there.
         ``central`` names the daemon central the device belongs to
         (:meth:`resolve_central`) and is required: it replaces any
         ``central`` the component put in ``query``.
 
-        The component's headers are forwarded except for the credential,
-        host and framing headers the transport sets itself and any
-        ``X-On-Behalf-Of``; ``on_behalf_of`` (a value from
-        :func:`openccu_loom_client.on_behalf_of_label`) is sent in its place.
+        Of the component's headers only :data:`_FORWARDED_HEADERS` are passed
+        on; ``on_behalf_of`` (a value from
+        :func:`openccu_loom_client.on_behalf_of_label`) names the person.
 
         Every HTTP status is returned as :class:`EditorRelayResponse`; only a
         call that did not reach the daemon raises (:class:`LoomTransportError`).
+        A write of control values is sent at most once
+        (:func:`~openccu_loom_client.operations._base.once_headers`): it can be
+        a button press.
         """
         if not central:
             msg = "an editor call needs the daemon central of its device"
             raise LoomEditorCentralUnresolvedError(msg)
-        if not route_allowed(routes=routes, method=method, path=path):
+        decoded = unquote(path)
+        routes = tuple(routes)
+        if not all(route_allowed(routes=routes, method=method, path=seen) for seen in (path, decoded)):
             msg = f"the editor manifest covers no route for {method.upper()} {path}"
             raise LoomEditorRouteRefusedError(msg)
-        if any(unquote(segment) in _DOT_SEGMENTS for segment in path.split("/")):
+        if any(segment in _DOT_SEGMENTS for segment in decoded.split("/")):
             msg = f"the editor call {method.upper()} {path} holds a dot segment"
             raise LoomEditorRouteRefusedError(msg)
 
         params: dict[str, Any] = {**(query or {}), DEVICE_CENTRAL_QUERY: central}
-        forwarded = {k: v for k, v in (headers or {}).items() if k.lower() not in _STRIPPED_HEADERS}
+        forwarded = {k: v for k, v in (headers or {}).items() if k.lower() in _FORWARDED_HEADERS}
         if on_behalf_of:
             forwarded[ON_BEHALF_OF_HEADER] = on_behalf_of
+        once = _writes_values(method=method, path=decoded)
+        if once and not any(name.lower() == "idempotency-key" for name in forwarded):
+            forwarded.update(once_headers())
         status, payload = await self._transport.request_with_status(
-            method=method.upper(), path=path, params=params, json_body=body, headers=forwarded
+            method=method.upper(),
+            path=path,
+            params=params,
+            json_body=body,
+            headers=forwarded,
+            allow_retry=False if once else None,
         )
         return EditorRelayResponse(status=status, body=payload)
 

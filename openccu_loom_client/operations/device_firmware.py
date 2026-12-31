@@ -12,9 +12,8 @@ Admin surface, daemon api ≥ 21.21.0 (listing, upload and deletion ≥
 from __future__ import annotations
 
 from typing import Final
-from urllib.parse import quote
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     DeviceFirmwareChangelog,
     DeviceFirmwareFileChange,
@@ -33,7 +32,7 @@ _SEARCH_TIMEOUT_SECONDS: Final = 45.0
 
 
 def _path(*, central: str, suffix: str = "") -> str:
-    return f"/device-firmware/{quote(central, safe='')}{suffix}"
+    return f"/device-firmware/{path_segment(central)}{suffix}"
 
 
 class DeviceFirmwareOperations(_OperationsBase):
@@ -51,7 +50,7 @@ class DeviceFirmwareOperations(_OperationsBase):
         Wire: ``GET /device-firmware/{central}/{id}/changelog``.
         """
         payload = await self._transport.request(
-            method="GET", path=_path(central=central, suffix=f"/{quote(file_id, safe='')}/changelog")
+            method="GET", path=_path(central=central, suffix=f"/{path_segment(file_id)}/changelog")
         )
         return DeviceFirmwareChangelog.model_validate(payload).text
 
@@ -81,7 +80,7 @@ class DeviceFirmwareOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="DELETE",
-            path=_path(central=central, suffix=f"/{quote(file_id, safe='')}"),
+            path=_path(central=central, suffix=f"/{path_segment(file_id)}"),
             allow_retry=False,
             total_timeout_seconds=_CHANGE_TIMEOUT_SECONDS,
         )

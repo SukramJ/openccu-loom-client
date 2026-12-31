@@ -222,6 +222,7 @@ class CombinedGarageDoorModeDp(DpSelect):
         """Take over the garage and the label of a newer build of the same door mode."""
         self._garage = other._garage
         self._replace_summary(summary=other.summary)
+        self.note_door_state()
 
     def _door_state(self) -> Any:
         """Return the door's reported state, or ``None`` before the first report."""
@@ -237,6 +238,7 @@ class CombinedGarageDoorModeDp(DpSelect):
 
         A travelling door reports POSITION_UNKNOWN; showing the mode it is
         heading for keeps the select from dropping to unknown on every move.
+        The commanded mode ends with the travel, see :meth:`note_door_state`.
         """
         state = self._door_state()
         return state if state in _OPERATION_BY_DOOR_MODE else self._commanded_mode
@@ -245,6 +247,16 @@ class CombinedGarageDoorModeDp(DpSelect):
     def value(self, new_value: Any) -> None:
         """Ignore optimistic writes — the mode always derives from the door."""
         del new_value
+
+    @property
+    def _is_safety_relevant(self) -> bool:
+        """Return ``True``, as for the garage door itself."""
+        return True
+
+    @property
+    def available(self) -> bool:
+        """Return the availability of the garage door."""
+        return self._garage.available
 
     @property
     def is_valid(self) -> bool:
@@ -269,12 +281,24 @@ class CombinedGarageDoorModeDp(DpSelect):
             )
         )
 
+    def note_door_state(self) -> None:
+        """
+        Forget the commanded mode once the door reports a clear position.
+
+        The command is over then. Moved by a remote afterwards and stopped
+        half-way, the door reports POSITION_UNKNOWN again, and the old command
+        says nothing about that.
+        """
+        if self._door_state() in _OPERATION_BY_DOOR_MODE:
+            self._commanded_mode = None
+
     async def load_data_point_value(self, *, call_source: Any = None) -> None:
         """Re-read the door state from the daemon."""
         del call_source
         await self._store.refresh_data_point(
             address=self.device_address, channel=self.channel_number, parameter=PARAMETER_DOOR_STATE
         )
+        self.note_door_state()
 
 
 def channel_has_duration_pair(*, store: LoomStore, address: str, channel_no: int) -> bool:

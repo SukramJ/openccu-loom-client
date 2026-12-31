@@ -28,7 +28,8 @@ component (the future ``LoomClient``) wires WS events → store
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from functools import cached_property
 import logging
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
@@ -103,6 +104,33 @@ _LOGGER: Final = logging.getLogger(__name__)
 # refuse the new address (existing devices keep updating) and warn once.
 _DEFAULT_MAX_DEVICES: Final = 20000
 
+# Upper bound on distinct alarm panels held at once, for the same reason: a
+# pushed panel this store does not know creates an entry. A panel is one alarm
+# zone an operator configured by hand.
+_MAX_ALARM_PANELS: Final = 1000
+
+# Upper bound on pushes remembered for objects the store does not hold while a
+# walk is running (see ``LoomStore.guard_live_updates``). Pushes for objects it
+# holds are bounded by the model itself.
+_MAX_REMEMBERED_UNKNOWN_PUSHES: Final = 20000
+
+# What a remembered push is about, the first element of its key.
+_PUSH_VALUE: Final = "value"
+_PUSH_CDP: Final = "custom_data_point"
+_PUSH_DEVICE_REMOVED: Final = "device_removed"
+_PUSH_DEVICE_CREATED: Final = "device_created"
+_PUSH_AVAILABILITY: Final = "availability"
+_PUSH_REFRESHED: Final = "refreshed"
+_PUSH_SYSVAR: Final = "sysvar"
+_PUSH_PROGRAM: Final = "program"
+_PUSH_PANEL: Final = "alarm_panel"
+_PUSH_ZONE_STATE: Final = "alarm_state"
+_PUSH_ZONE_COUNTDOWN: Final = "alarm_countdown"
+_PUSH_ZONE_READINESS: Final = "alarm_readiness"
+_ZONE_DETAIL_PUSHES: Final = frozenset({_PUSH_ZONE_STATE, _PUSH_ZONE_COUNTDOWN, _PUSH_ZONE_READINESS})
+
+_PushKey = tuple[str, ...]
+
 
 @runtime_checkable
 class _CalculatedAvailabilityAware(Protocol):
@@ -130,6 +158,15 @@ class LoomStore:
         # One-shot latch so a sustained flood of net-new addresses past the cap
         # emits a single warning rather than one per rejected device.
         self._device_cap_warned = False
+        self._panel_cap_warned = False
+        # The newest push per object since the oldest walk still running began,
+        # in arrival order, and how many walks run. See guard_live_updates().
+        self._pushes_during_walk: dict[_PushKey, Any] = {}
+        self._running_walks = 0
+        # Panels first seen by push, whose armable modes no catalogue read has
+        # named yet. An empty list on the catalogue means "none"; here it would
+        # only mean "not known".
+        self._panels_without_modes: set[str] = set()
         # The daemon central *name* (``snapshot.interfaces[].central_id``,
         # == ``payload.central``). Used to scope/annotate events, NOT as a
         # routing-key prefix.
@@ -251,6 +288,17 @@ class LoomStore:
     def set_daemon_central_count(self, *, count: int) -> None:
         """Record how many centrals the daemon mediates."""
         self._daemon_central_count = count
+
+    def accepts_central(self, *, central: str | None) -> bool:
+        """
+        Return whether something tagged with ``central`` belongs to this store.
+
+        One daemon can mediate several CCUs and broadcasts for all of them;
+        system variables share names across CCUs and devices can share
+        addresses. True without a tag, and while this store's own central is
+        not resolved — there is nothing to compare with then.
+        """
+        return not central or not self._central_id or central == self._central_id
 
     def set_central_id(self, *, central_id: str | None) -> None:
         """Record the daemon central name (from the bootstrap snapshot)."""
@@ -525,6 +573,47 @@ class LoomStore:
         dp._replace_summary(summary=summary)
         self._clear_value_override(dp=dp)
 
+    # ---- walks beside live pushes ----
+
+    @contextmanager
+    def guard_live_updates(self) -> Iterator[None]:
+        """
+        Keep live pushes ahead of answers that may be older than them.
+
+        A walk reads the model over REST while the event stream goes on. An
+        answer can have been written before a push that has already been
+        applied; taking it as it comes would turn a triggered alarm back to
+        disarmed. Within this context the newest push of every object is
+        remembered, and the ``attach_*`` / ``load_snapshot`` methods apply it
+        again on top of the answer. The push always wins, with no clock
+        involved: where the answer is the newer one, the push it already
+        contains is still on its way through the stream.
+        """
+        self._running_walks += 1
+        try:
+            yield
+        finally:
+            self._running_walks -= 1
+            if not self._running_walks:
+                self._pushes_during_walk.clear()
+
+    def _remember_push(self, *, key: _PushKey, payload: Any, known: bool) -> None:
+        """Note a push for the walk that is running, if one is."""
+        if not self._running_walks:
+            return
+        # Taken out first, so the order stays the order of the latest pushes.
+        self._pushes_during_walk.pop(key, None)
+        if known or len(self._pushes_during_walk) < _MAX_REMEMBERED_UNKNOWN_PUSHES:
+            self._pushes_during_walk[key] = payload
+
+    def _removed_during_walk(self, *, address: str) -> bool:
+        """Return whether the device was removed while a walk was running, so its answer is outdated."""
+        return (_PUSH_DEVICE_REMOVED, address) in self._pushes_during_walk
+
+    def created_during_walk(self, *, address: str) -> bool:
+        """Return whether the device was announced as new while the current walk was running."""
+        return (_PUSH_DEVICE_CREATED, address) in self._pushes_during_walk
+
     # ---- read access ----
 
     @property
@@ -691,6 +780,7 @@ class LoomStore:
         self._alarm_panel_by_zone[panel.zone_id] = panel
 
     def _drop_alarm_panel(self, *, unique_id: str) -> None:
+        self._panels_without_modes.discard(unique_id)
         panel = self._alarm_panels.pop(unique_id, None)
         if panel is not None:
             self._alarm_panel_by_zone.pop(panel.zone_id, None)
@@ -703,9 +793,17 @@ class LoomStore:
         (summary replaced), new panels are built, vanished panels are
         dropped — same never-rebuild-on-update discipline as
         :meth:`attach_custom_data_points`.
+
+        A panel pushed while a guarded read was running keeps what the push
+        said (:meth:`guard_live_updates`), also that it is new or removed.
         """
         incoming = {entity.unique_id for entity in panels}
-        stale = [uid for uid in self._alarm_panels if uid not in incoming]
+        self._panels_without_modes -= incoming
+        stale = [
+            uid
+            for uid in self._alarm_panels
+            if uid not in incoming and (_PUSH_PANEL, uid) not in self._pushes_during_walk
+        ]
         for uid in stale:
             self._drop_alarm_panel(unique_id=uid)
         for entity in panels:
@@ -715,8 +813,37 @@ class LoomStore:
                 # Keep the zone index in lock-step (the zone id of an
                 # existing unique_id cannot really change, but cheap).
                 self._alarm_panel_by_zone[entity.zone_id] = existing
-                continue
-            self._register_alarm_panel(panel=self._build_alarm_panel(summary=entity))
+            elif self._can_admit_alarm_panel(unique_id=entity.unique_id):
+                self._register_alarm_panel(panel=self._build_alarm_panel(summary=entity))
+            if (push := self._pushes_during_walk.get((_PUSH_PANEL, entity.unique_id))) is not None:
+                self._apply_alarm_panel(payload=push)
+
+    def _can_admit_alarm_panel(self, *, unique_id: str) -> bool:
+        """Report whether a net-new panel may be admitted (see :data:`_MAX_ALARM_PANELS`)."""
+        if len(self._alarm_panels) < _MAX_ALARM_PANELS:
+            return True
+        if not self._panel_cap_warned:
+            self._panel_cap_warned = True
+            _LOGGER.warning(
+                "alarm panel cap reached (%d) — refusing net-new panel %s and further new panels",
+                _MAX_ALARM_PANELS,
+                unique_id,
+            )
+        return False
+
+    def alarm_panel_modes_known(self, *, unique_id: str) -> bool:
+        """Return whether a catalogue read has named the panel's armable modes."""
+        return unique_id not in self._panels_without_modes
+
+    async def refresh_alarm_panels(self) -> None:
+        """
+        Read the alarm-panel catalogue again and reconcile the panels with it.
+
+        Wire: ``GET /alarm/panels``. The only source of the armable modes: a
+        push does not carry them.
+        """
+        with self.guard_live_updates():
+            self.attach_alarm_panels(panels=await self._ops_alarm.list_panels())
 
     def apply_triggered_motion(self, *, sensors: list[AlarmTriggeredMotionSensor]) -> None:
         """
@@ -749,6 +876,16 @@ class LoomStore:
             panel = self._alarm_panel_by_zone.get(status.id)
             if panel is not None:
                 panel._replace_status(status=status)
+        zones = {status.id for status in statuses}
+        for (kind, *rest), push in tuple(self._pushes_during_walk.items()):
+            if kind not in _ZONE_DETAIL_PUSHES or rest[0] not in zones:
+                continue
+            if kind == _PUSH_ZONE_STATE:
+                self._apply_alarm_state(payload=push)
+            elif kind == _PUSH_ZONE_COUNTDOWN:
+                self._apply_alarm_countdown(payload=push)
+            else:
+                self._apply_alarm_readiness(payload=push)
 
     def apply_alarm_panel_changed(self, *, payload: AlarmPanelChangedPayload) -> None:
         """
@@ -762,11 +899,20 @@ class LoomStore:
         ``code_disarm_required``, daemon ≥ 0.43.x) rides every push, so
         live policy edits propagate without a reconcile.
         """
+        self._remember_push(
+            key=(_PUSH_PANEL, payload.unique_id), payload=payload, known=payload.unique_id in self._alarm_panels
+        )
+        self._apply_alarm_panel(payload=payload)
+
+    def _apply_alarm_panel(self, *, payload: AlarmPanelChangedPayload) -> None:
+        """Apply a panel push, live or again on top of an older catalogue."""
         if payload.removed:
             self._drop_alarm_panel(unique_id=payload.unique_id)
             return
         panel = self._alarm_panels.get(payload.unique_id)
         if panel is None:
+            if not self._can_admit_alarm_panel(unique_id=payload.unique_id):
+                return
             stub = AlarmPanelEntity.model_validate(
                 {
                     "unique_id": payload.unique_id,
@@ -781,6 +927,7 @@ class LoomStore:
                 }
             )
             self._register_alarm_panel(panel=self._build_alarm_panel(summary=stub))
+            self._panels_without_modes.add(payload.unique_id)
             return
         panel._replace_summary(
             summary=panel.summary.model_copy(
@@ -803,6 +950,14 @@ class LoomStore:
         ``alarm.panel_changed`` push, so it is never re-derived
         client-side.
         """
+        self._remember_zone_detail(kind=_PUSH_ZONE_STATE, zone_id=payload.zone_id, payload=payload)
+        self._apply_alarm_state(payload=payload)
+
+    def _remember_zone_detail(self, *, kind: str, zone_id: str, payload: Any) -> None:
+        """Note a zone-detail push for a running walk."""
+        self._remember_push(key=(kind, zone_id), payload=payload, known=zone_id in self._alarm_panel_by_zone)
+
+    def _apply_alarm_state(self, *, payload: AlarmStateChangedPayload) -> None:
         panel = self._alarm_panel_by_zone.get(payload.zone_id)
         if panel is None:
             return
@@ -815,6 +970,10 @@ class LoomStore:
 
     def apply_alarm_countdown(self, *, payload: AlarmCountdownPayload) -> None:
         """Fold an ``alarm.countdown`` tick into the zone's live detail."""
+        self._remember_zone_detail(kind=_PUSH_ZONE_COUNTDOWN, zone_id=payload.zone_id, payload=payload)
+        self._apply_alarm_countdown(payload=payload)
+
+    def _apply_alarm_countdown(self, *, payload: AlarmCountdownPayload) -> None:
         panel = self._alarm_panel_by_zone.get(payload.zone_id)
         if panel is None:
             return
@@ -826,6 +985,10 @@ class LoomStore:
 
     def apply_alarm_readiness_changed(self, *, payload: AlarmReadinessChangedPayload) -> None:
         """Replace the zone's per-mode readiness from an ``alarm.readiness_changed`` push."""
+        self._remember_zone_detail(kind=_PUSH_ZONE_READINESS, zone_id=payload.zone_id, payload=payload)
+        self._apply_alarm_readiness(payload=payload)
+
+    def _apply_alarm_readiness(self, *, payload: AlarmReadinessChangedPayload) -> None:
         panel = self._alarm_panel_by_zone.get(payload.zone_id)
         if panel is None:
             return
@@ -931,7 +1094,12 @@ class LoomStore:
         Used after :meth:`CustomDataPointsOperations.list_for_device`
         during bootstrap. Subsequent state changes attach via
         :meth:`apply_custom_data_point_state_changed`.
+
+        A state pushed while a guarded walk was running stays
+        (:meth:`guard_live_updates`).
         """
+        if self._removed_during_walk(address=device_address):
+            return
         incoming = {(device_address, summary.name) for summary in cdps}
         stale = [k for k in self._cdps if k[0] == device_address and k not in incoming]
         for k in stale:
@@ -948,6 +1116,7 @@ class LoomStore:
                 # Keep the channel index in lock-step in case the primary
                 # channel moved between catalogue reads.
                 self._cdp_by_channel[(device_address, summary.channel_no)] = existing
+                self._reapply_cdp_state(key=key)
                 continue
             # Seed the live state from the summary's snapshot (daemon
             # >= 0.x includes it in GET .../cdps) so entities start on
@@ -961,6 +1130,13 @@ class LoomStore:
                     initial_state=summary.state,
                 ),
             )
+            self._reapply_cdp_state(key=key)
+
+    def _reapply_cdp_state(self, *, key: tuple[str, str]) -> None:
+        """Put a state pushed during the running walk back on top of the summary's."""
+        push = self._pushes_during_walk.get((_PUSH_CDP, *key))
+        if push is not None:
+            self._cdps[key]._replace_state(state=push.state or {})
 
     # ---- bulk load (bootstrap) ----
 
@@ -984,10 +1160,7 @@ class LoomStore:
             self.set_central_id(central_id=self._infer_central_id(snapshot=snapshot))
         for summary in snapshot.devices:
             self._upsert_device_summary(summary=summary)
-        for prog in snapshot.programs or ():
-            self._upsert_program(summary=prog)
-        for sysvar in snapshot.sysvars or ():
-            self._upsert_sysvar(summary=sysvar)
+        self.attach_hub_catalogue(sysvars=snapshot.sysvars, programs=snapshot.programs)
 
     def _infer_central_id(self, *, snapshot: Snapshot) -> str | None:
         """
@@ -1050,6 +1223,8 @@ class LoomStore:
             firmware=detail.firmware,
             availability=detail.availability,
         )
+        if (push := self._pushes_during_walk.get((_PUSH_REFRESHED, detail.address))) is not None:
+            self._apply_device_refreshed(payload=push)
 
         new_numbers: set[int] = set()
         for channel_summary in detail.channels or ():
@@ -1092,6 +1267,8 @@ class LoomStore:
         separate start-time path that this method never re-runs, so they are
         excluded from the stale sweep (see :attr:`_calculated_dp_keys`).
         """
+        if self._removed_during_walk(address=device_address):
+            return
         incoming = {(device_address, channel_number, dp.parameter) for dp in data_points}
         stale = [
             k
@@ -1115,6 +1292,14 @@ class LoomStore:
                 )
             else:
                 existing._replace_summary(summary=dp_summary)
+            self._reapply_value(key=key)
+
+    def _reapply_value(self, *, key: tuple[str, int, str]) -> None:
+        """Put a value pushed during the running walk back on top of the summary's."""
+        address, channel, parameter = key
+        push = self._pushes_during_walk.get((_PUSH_VALUE, address, str(channel), parameter))
+        if push is not None:
+            self._apply_value(dp=self._data_points[key], payload=push)
 
     # ---- live updates ----
 
@@ -1130,6 +1315,11 @@ class LoomStore:
         """
         key = (payload.device_address, payload.channel, payload.parameter)
         dp = self._data_points.get(key)
+        self._remember_push(
+            key=(_PUSH_VALUE, payload.device_address, str(payload.channel), payload.parameter),
+            payload=payload,
+            known=dp is not None,
+        )
         if dp is None:
             _LOGGER.debug(
                 "value_changed for unknown data-point %s — ignoring (catalogue out of sync; resync via /devices/%s)",
@@ -1137,6 +1327,12 @@ class LoomStore:
                 payload.device_address,
             )
             return
+        self._apply_value(dp=dp, payload=payload)
+        self._clear_value_override(dp=dp)
+
+    @staticmethod
+    def _apply_value(*, dp: DataPoint, payload: DataPointValueChangedPayload) -> None:
+        """Write a pushed value onto the data point's summary."""
         new_summary = dp.summary.model_copy(
             update={
                 "value": payload.value,
@@ -1156,7 +1352,6 @@ class LoomStore:
             }
         )
         dp._replace_summary(summary=new_summary)
-        self._clear_value_override(dp=dp)
 
     def apply_device_created(self, *, payload: DeviceCreatedPayload) -> None:
         """
@@ -1168,6 +1363,12 @@ class LoomStore:
         callers can immediately reference it; the next
         ``attach_device_detail`` call completes the graph.
         """
+        self._pushes_during_walk.pop((_PUSH_DEVICE_REMOVED, payload.device_address), None)
+        self._remember_push(
+            key=(_PUSH_DEVICE_CREATED, payload.device_address),
+            payload=payload,
+            known=payload.device_address in self._devices,
+        )
         if payload.device_address in self._devices:
             return
         if not self._can_admit_device(address=payload.device_address):
@@ -1208,6 +1409,11 @@ class LoomStore:
         device is logged + ignored (same rationale as
         :meth:`apply_value_changed` — the bootstrap owns catalogue parity).
         """
+        self._remember_push(
+            key=(_PUSH_AVAILABILITY, payload.device_address),
+            payload=payload,
+            known=payload.device_address in self._devices,
+        )
         device = self._devices.get(payload.device_address)
         if device is None:
             _LOGGER.debug(
@@ -1255,6 +1461,14 @@ class LoomStore:
         reconcile, which then attaches the exact value. No record is
         invented to hold the timestamp.
         """
+        self._remember_push(
+            key=(_PUSH_REFRESHED, payload.device_address),
+            payload=payload,
+            known=payload.device_address in self._devices,
+        )
+        self._apply_device_refreshed(payload=payload)
+
+    def _apply_device_refreshed(self, *, payload: DeviceRefreshedPayload) -> None:
         device = self._devices.get(payload.device_address)
         if device is None:
             _LOGGER.debug(
@@ -1275,6 +1489,8 @@ class LoomStore:
     def apply_device_removed(self, *, payload: DeviceRemovedPayload) -> None:
         """Drop a device and everything that hung off it."""
         addr = payload.device_address
+        self._pushes_during_walk.pop((_PUSH_DEVICE_CREATED, addr), None)
+        self._remember_push(key=(_PUSH_DEVICE_REMOVED, addr), payload=payload, known=addr in self._devices)
         self._devices.pop(addr, None)
         stale_channels = [k for k in self._channels if k[0] == addr]
         for k in stale_channels:
@@ -1302,6 +1518,10 @@ class LoomStore:
         since forever". ``last_seen_at`` is not on the push; a change is an
         observation, so it is raised to at least the change time.
         """
+        self._remember_push(key=(_PUSH_SYSVAR, payload.name), payload=payload, known=payload.name in self._sysvars)
+        self._apply_sysvar(payload=payload)
+
+    def _apply_sysvar(self, *, payload: SysvarChangedPayload) -> None:
         sysvar = self._sysvars.get(payload.name)
         if sysvar is None:
             _LOGGER.debug("sysvar_changed for unknown sysvar %r — ignoring", payload.name)
@@ -1371,6 +1591,12 @@ class LoomStore:
         folded in; an absent one never clears an existing link, matching
         :meth:`apply_program_executed`.
         """
+        self._remember_push(
+            key=(_PUSH_PROGRAM, payload.program_id), payload=payload, known=payload.program_id in self._programs
+        )
+        self._apply_program(payload=payload)
+
+    def _apply_program(self, *, payload: ProgramChangedPayload) -> None:
         program = self._programs.get(payload.program_id)
         if program is None:
             _LOGGER.debug(
@@ -1398,6 +1624,7 @@ class LoomStore:
         """
         key = (payload.device_address, payload.name)
         cdp = self._cdps.get(key)
+        self._remember_push(key=(_PUSH_CDP, *key), payload=payload, known=cdp is not None)
         if cdp is None:
             _LOGGER.debug(
                 "custom_data_point.state_changed for unknown CDP %s.%s — ignoring",
@@ -1417,19 +1644,43 @@ class LoomStore:
         parameter: str,
         value: Any,
         priority: str | None = None,
+        retry: bool | None = None,
     ) -> None:
         """
         Translate a domain ``send_value`` into a daemon REST call.
 
         A write the daemon did not send because a newer one to the same
-        parameter was is no failure: the newer value stands.
+        parameter was is no failure: the newer value stands. On a channel
+        that drives a lock or a garage door it is one and raises
+        :class:`LoomSupersededError`.
+
+        ``retry=False`` sends the write at most once, as every ACTION
+        parameter is (:meth:`is_repeatable_write`).
         """
+        repeat = retry is not False and self.is_repeatable_write(address=address, channel=channel, parameter=parameter)
         try:
             await self._ops_datapoints.set_value(
-                address=address, channel=channel, parameter=parameter, value=value, priority=priority
+                address=address, channel=channel, parameter=parameter, value=value, priority=priority, retry=repeat
             )
         except LoomSupersededError:
+            if self.is_entrance_channel(address=address, channel=channel):
+                raise
             _LOGGER.debug("Write to %s:%s/%s superseded by a newer one", address, channel, parameter)
+
+    def is_repeatable_write(self, *, address: str, channel: int, parameter: str) -> bool:
+        """
+        Return whether writing a parameter twice does what writing it once does.
+
+        Not for an ACTION parameter (a button press acts on every write), and
+        not for one the store does not know, whose type is then unknown too.
+        """
+        dp = self._data_points.get((address, channel, parameter))
+        return dp is not None and dp.type is not None and dp.type.upper() != "ACTION"
+
+    def is_entrance_channel(self, *, address: str, channel: int) -> bool:
+        """Return whether a lock or a garage door is materialised on the channel."""
+        cdp = self._cdp_by_channel.get((address, channel))
+        return cdp is not None and cdp.is_entrance
 
     async def set_sysvar(self, *, name: str, value: Any) -> None:
         """
@@ -1493,6 +1744,10 @@ class LoomStore:
     # ---- internals ----
 
     def _upsert_device_summary(self, *, summary: DeviceSummary) -> Device | None:
+        if self._removed_during_walk(address=summary.address):
+            return None  # removed after the answer was written
+        if (push := self._pushes_during_walk.get((_PUSH_AVAILABILITY, summary.address))) is not None:
+            summary = summary.model_copy(update={"available": push.available})
         device = self._devices.get(summary.address)
         if device is None:
             if not self._can_admit_device(address=summary.address):
@@ -1545,13 +1800,14 @@ class LoomStore:
         re-classed one is built. Rebuilding would orphan the instance HA holds
         and announce a twin it rejects as a duplicate unique ID.
         """
-        if self._calculated_factory is None:
+        if self._calculated_factory is None or self._removed_during_walk(address=device_address):
             return
         for calc in calculated:
             key = (device_address, channel_number, calc.name)
             existing = self._data_points.get(key) if key in self._calculated_dp_keys else None
             replace = getattr(existing, "_replace_calculated_summary", None)
             if replace is not None and replace(calc=calc):
+                self._reapply_value(key=key)
                 continue
             self._data_points[key] = self._calculated_factory(
                 summary=calc,
@@ -1560,6 +1816,7 @@ class LoomStore:
                 store=self,
             )
             self._calculated_dp_keys.add(key)
+            self._reapply_value(key=key)
 
     def set_calculated_data_point_factory(self, *, factory: Callable[..., DataPoint] | None) -> None:
         """Install the categorised calculated-DP factory (compat layer)."""
@@ -1670,12 +1927,33 @@ class LoomStore:
         snapshot index holds (in multi-central deployments that is the
         first central's set); ``GET /sysvars`` / ``GET /programs``
         return the complete daemon-wide catalogue — callers fetch those
-        and merge them here.
+        and merge them here. Entries of another central are left out: the
+        store keys system variables by name, and two CCUs can hold the same
+        one.
         """
         for sysvar in sysvars or ():
+            if not self.accepts_central(central=sysvar.central):
+                continue
             self._upsert_sysvar(summary=sysvar)
+            if (push := self._pushes_during_walk.get((_PUSH_SYSVAR, sysvar.name))) is not None:
+                self._apply_sysvar(payload=push)
         for program in programs or ():
+            if not self.accepts_central(central=program.central):
+                continue
             self._upsert_program(summary=program)
+            if (changed := self._pushes_during_walk.get((_PUSH_PROGRAM, program.id))) is not None:
+                self._apply_program(payload=changed)
+
+    def drop_sysvar(self, *, name: str) -> None:
+        """Forget a system variable the CCU no longer has; one pushed during the running walk stays."""
+        if (_PUSH_SYSVAR, name) not in self._pushes_during_walk:
+            self._sysvars.pop(name, None)
+
+    def drop_program(self, *, program_id: str) -> None:
+        """Forget a program the CCU no longer has; one pushed during the running walk stays."""
+        if (_PUSH_PROGRAM, program_id) not in self._pushes_during_walk:
+            self._programs.pop(program_id, None)
+            self._program_dps.pop(program_id, None)
 
     def _upsert_program(self, *, summary: ProgramSummary) -> None:
         existing = self._programs.get(summary.id)

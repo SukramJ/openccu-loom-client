@@ -187,6 +187,7 @@ class DataPoint:
         *,
         value: Any,
         priority: SetValuePriority | None = None,
+        retry: bool | None = None,
     ) -> None:
         """
         Write ``value`` back to the daemon (and onward to the CCU).
@@ -194,6 +195,9 @@ class DataPoint:
         Wire path: ``PUT /devices/{addr}/channels/{no}/data-points/{param}/value``
         with a :class:`SetValueRequest` body. The store owns the
         transport reference so this method stays a one-liner.
+
+        ``retry=False`` sends the write at most once. An ACTION parameter is
+        always sent at most once.
         """
         await self._store.set_value(
             address=self._device_address,
@@ -201,6 +205,7 @@ class DataPoint:
             parameter=self.parameter,
             value=value,
             priority=priority,
+            retry=retry,
         )
 
     # ---- mutation hooks (called by the store) ----

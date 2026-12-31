@@ -27,6 +27,7 @@ from openccu_loom_client.events.synthetic import (
     new_connection_state_changed_event,
     new_daemon_latency_changed_event,
     new_data_points_created_event,
+    new_device_removed_event,
     new_optimistic_rollback_event,
 )
 from openccu_loom_client.events.types import (
@@ -154,5 +155,6 @@ __all__ = [
     "new_connection_state_changed_event",
     "new_daemon_latency_changed_event",
     "new_data_points_created_event",
+    "new_device_removed_event",
     "new_optimistic_rollback_event",
 ]

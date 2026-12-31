@@ -440,7 +440,9 @@ Two choices worth keeping visible, because both look like omissions:
 - **`available` stays True while Degraded.** A WS drop makes the store stale,
   not wrong: REST is very likely still reachable and writes may well succeed.
   Flipping every entity to unavailable on a five-second reconnect would be worse
-  than the staleness it reports.
+  than the staleness it reports. The exception is an outage of five minutes: then
+  locks, garage doors, alarm panels and smoke, water and gas detectors report not
+  available until the stream is back (`compat/…/model/outage.py`).
 - **`wait_until_ready()` giving up is not an error.** It returns False, the
   bootstrap runs anyway, and the daemon's resync push re-bootstraps when the CCU
   arrives — which now reaches the compat layer too (G4). The wait only avoids

@@ -38,6 +38,7 @@ from aiohomematic.central.events import (
     Event,
     EventBus,
     OptimisticRollbackEvent,
+    SystemStatusChangedEvent,
 )
 from aiohomematic.central.health import CentralHealth
 from aiohomematic.const import (
@@ -56,6 +57,7 @@ from aiohomematic.const import (
     DataPointUsage,
     DeviceTriggerEventType,
     EventData,
+    FailureReason,
     InboxDeviceData,
     Interface,
     ParamsetKey,
@@ -98,6 +100,7 @@ __all__ = [
     "Event",
     "EventBus",
     "EventData",
+    "FailureReason",
     "InboxDeviceData",
     "Interface",
     "LinkableChannel",
@@ -108,6 +111,7 @@ __all__ = [
     "ScheduleProfile",
     "ServiceMessageData",
     "SystemInformation",
+    "SystemStatusChangedEvent",
     "TargetChannelInfo",
     "WeekdayStr",
     "validate_paramset",

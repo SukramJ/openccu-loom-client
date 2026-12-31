@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openccu_loom_client.operations._base import _OperationsBase, ccu_write
+from openccu_loom_client.operations._base import _OperationsBase, ccu_write, once_headers, path_segment
 from openccu_loom_client.wire.rest import Query, ValuesBatchRequest
 
 
@@ -24,13 +24,19 @@ class DataPointsOperations(_OperationsBase):
         parameter: str,
         value: Any,
         priority: str | None = None,
+        retry: bool = True,
     ) -> None:
         """
         Write one data-point value back to the CCU.
 
         Wire: ``PUT /devices/{addr}/channels/{n}/data-points/{param}/value``
-        with a :class:`SetValueRequest`. Idempotent: the daemon
-        serializes concurrent writes on the same DP.
+        with a :class:`SetValueRequest`. Writing the same value twice
+        leaves the same value, so a write is repeated when its answer is
+        lost.
+
+        That does not hold for an ACTION parameter: each write of a button
+        press is a press. ``retry=False`` sends the write at most once; the
+        store and the device client pass it for every ACTION parameter.
         """
         body: dict[str, Any] = {"value": value}
         if priority is not None:
@@ -38,9 +44,10 @@ class DataPointsOperations(_OperationsBase):
         with ccu_write():
             await self._transport.request(
                 method="PUT",
-                path=f"/devices/{address}/channels/{channel}/data-points/{parameter}/value",
+                path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/data-points/{path_segment(parameter)}/value",
                 json_body=body,
-                allow_retry=True,
+                headers=None if retry else once_headers(),
+                allow_retry=retry,
             )
 
     # ---- bulk read ----
@@ -117,7 +124,7 @@ class DataPointsOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/paramsets/{paramset_key}",
+            path=f"/devices/{path_segment(address)}/paramsets/{path_segment(paramset_key)}",
         )
         return dict(payload or {})
 
@@ -127,6 +134,7 @@ class DataPointsOperations(_OperationsBase):
         address: str,
         paramset_key: str,
         values: dict[str, Any],
+        retry: bool | None = None,
     ) -> None:
         """
         Write a paramset transactionally to the CCU.
@@ -137,11 +145,18 @@ class DataPointsOperations(_OperationsBase):
         :meth:`set_value` and the right path for multi-parameter
         atomic writes (cover position + tilt, light brightness +
         colour, …).
+
+        ``retry`` says whether the write may be repeated when its answer is
+        lost. By default a ``VALUES`` paramset is sent at most once, because it
+        can hold an ACTION parameter and this layer does not know the types;
+        every other paramset is repeated.
         """
+        repeat = paramset_key.upper() != "VALUES" if retry is None else retry
         with ccu_write():
             await self._transport.request(
                 method="PUT",
-                path=f"/devices/{address}/paramsets/{paramset_key}",
+                path=f"/devices/{path_segment(address)}/paramsets/{path_segment(paramset_key)}",
                 json_body=values,
-                allow_retry=True,
+                headers=None if repeat else once_headers(),
+                allow_retry=repeat,
             )

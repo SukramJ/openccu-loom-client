@@ -214,6 +214,20 @@ async def test_refused_route_sends_nothing(editor) -> None:
     assert len(daemon.requests) == before
 
 
+async def test_a_path_the_daemon_routes_elsewhere_is_refused(editor) -> None:
+    """The daemon routes on the decoded path, where an encoded slash separates segments."""
+    ops, _, daemon = editor
+    before = len(daemon.requests)
+    for path in (
+        "/devices/A%2Frelease/paramsets",  # /devices/A/release/paramsets
+        "/devices/A%2F%2E%2E%2FB/paramsets",
+        "/devices/%2F/paramsets",
+    ):
+        with pytest.raises(LoomEditorRouteRefusedError):
+            await ops.relay(**_relay_kwargs(path=path))
+    assert len(daemon.requests) == before
+
+
 async def test_relay_without_central_sends_nothing(editor) -> None:
     ops, _, daemon = editor
     before = len(daemon.requests)
@@ -251,6 +265,7 @@ async def test_relay_headers(editor) -> None:
                 "Host": "elsewhere",
                 "x-on-behalf-of": "Mallory",
                 "X-Edit-Token": "etag-1",
+                "X-Forwarded-For": "192.0.2.7",
                 "Accept-Language": "de",
             },
             on_behalf_of="Alex (ha:1f2e)",
@@ -259,6 +274,7 @@ async def test_relay_headers(editor) -> None:
     seen = {k.lower(): v for k, v in daemon.requests[-1].headers.items()}
     assert seen["authorization"] == "Bearer testtoken1234"
     assert "cookie" not in seen
+    assert "x-forwarded-for" not in seen
     assert seen["host"] == f"{daemon.host}:{daemon.port}"
     assert seen[ON_BEHALF_OF_HEADER.lower()] == "Alex (ha:1f2e)"
     assert seen["x-edit-token"] == "etag-1"

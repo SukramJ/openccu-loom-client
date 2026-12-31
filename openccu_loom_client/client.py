@@ -21,7 +21,11 @@ consumer) interacts with. It composes:
 Usage::
 
     async with LoomClient(config) as client:
+        # hold the events back until the store is filled, so that none
+        # falls between the two…
+        await client.subscribe_events()
         await client.bootstrap()
+        await client.start_events()
         # browse the store…
         for device in client.store.devices:
             print(device)
@@ -40,12 +44,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 import contextlib
+from dataclasses import dataclass
 import logging
 from typing import TYPE_CHECKING, Final, Self
 
 from openccu_loom_client.bridge import bind_ws_events_to_store
 from openccu_loom_client.capabilities import Capability
 from openccu_loom_client.events import (
+    AlarmPanelChangedEvent,
     DeviceCreatedEvent,
     DeviceReleasedEvent,
     EventBus,
@@ -55,6 +61,7 @@ from openccu_loom_client.events import (
     new_connection_state_changed_event,
     new_daemon_latency_changed_event,
     new_data_points_created_event,
+    new_device_removed_event,
 )
 from openccu_loom_client.exceptions import (
     BaseLoomException,
@@ -127,6 +134,15 @@ _DEFAULT_WS_SUBSCRIPTIONS: Final = (
 # collapses to at most one walk per (walk duration + cooldown).
 _REBOOTSTRAP_COOLDOWN_SECONDS: Final = 30.0
 
+# Waits between the attempts of a re-bootstrap that failed; the last one
+# repeats until a walk succeeds. The walk is what makes the store true again
+# after lost events, and nothing else asks for it a second time.
+_REBOOTSTRAP_RETRY_SECONDS: Final = (5.0, 15.0, 30.0, 60.0, 300.0)
+
+# How long subscribe_events() waits for the daemon to acknowledge the
+# subscription before the caller goes on without it.
+_SUBSCRIBE_TIMEOUT_SECONDS: Final = 10.0
+
 # How often wait_until_ready() polls. The ceiling it polls against is
 # LoomConfig.readiness_wait_seconds, because how long a caller can afford to
 # block is the caller's question, not this module's.
@@ -141,6 +157,11 @@ _READINESS_POLL_SECONDS: Final = 3.0
 # case they do not, and it only paces the work, never drops it.
 _MAX_CONCURRENT_RECONCILES: Final = 4
 
+# Reconciles that may wait for one of those slots. Beyond it, one walk of the
+# whole model costs less than reading that many devices one by one, so the walk
+# is scheduled instead.
+_MAX_PENDING_RECONCILES: Final = 256
+
 # Creation source that means "restored from the daemon's persisted description
 # cache at boot", not "a device arrived". See DeviceCreatedPayload.source in the
 # daemon's openapi.yaml (documented from 0.65.3; absent on older daemons).
@@ -153,6 +174,21 @@ RebootstrapHook = Callable[[], Awaitable[None]]
 Lets a layer built on top of the store repeat its own bootstrap half — see
 :meth:`LoomClient.set_rebootstrap_hook`.
 """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _SnapshotInventory:
+    """
+    What the last snapshot named, to find what the store holds beyond it.
+
+    ``sysvars`` and ``programs`` are ``None`` when the snapshot carried none:
+    that is also what a daemon answers whose hub is not loaded.
+    """
+
+    devices: frozenset[str]
+    interface_ids: frozenset[str]
+    sysvars: frozenset[str] | None
+    programs: frozenset[str] | None
 
 
 def _is_cache_restore(*, source: str | None) -> bool:
@@ -256,6 +292,25 @@ class LoomClient:
         # the snapshot back-to-back (see _REBOOTSTRAP_COOLDOWN_SECONDS).
         self._last_rebootstrap_finished: float | None = None
         self._closing = False
+        # Whether a snapshot was ever requested: from then on a subscribe that
+        # resumes nothing may have missed what happened after it.
+        self._snapshot_requested = False
+        self._last_inventory: _SnapshotInventory | None = None
+        # A loss reported after the running walk asked for its snapshot; that
+        # walk does not cover it.
+        self._lost_since_snapshot = False
+        # Between subscribe_events() and start_events(): events wait in the
+        # transport's queue, and a loss waits here.
+        self._holding_events = False
+        self._loss_while_holding: int | None = None
+        # Set once the first subscribe is acknowledged or cannot be any more.
+        self._subscribe_settled = asyncio.Event()
+        self._subscribed = False
+        # Addresses waiting for a reconcile slot.
+        self._pending_reconciles: set[str] = set()
+        # Panels that arrived by push and whose modes are to be read.
+        self._panels_to_read: set[str] = set()
+        self._reading_panels = False
 
         # Operations are stateless façades over the transport.
         self.devices: Final = DevicesOperations(transport=self._http)
@@ -579,15 +634,32 @@ class LoomClient:
         that forced it are on the summary now. The fallback path is kept
         rather than deleted: it costs one branch and it is what answers a
         daemon that ignores ``include``.
+
+        Events applied while this runs stay on top of the answers it reads
+        (:meth:`LoomStore.guard_live_updates`).
         """
+        with self._store.guard_live_updates():
+            await self._bootstrap(fetch_data_points=fetch_data_points)
+
+    async def _bootstrap(self, *, fetch_data_points: bool) -> None:
+        """Body of :meth:`bootstrap`."""
         await self._pin_central_id()
         include = "channels,data_points" if fetch_data_points else "channels"
+        self._snapshot_requested = True
+        self._lost_since_snapshot = False
         snapshot = await self.system.get_snapshot(
             include=include,
             released_only=self._config.released_only,
             central=self._store.central_id or None,
         )
         self._store.load_snapshot(snapshot=snapshot)
+
+        self._last_inventory = _SnapshotInventory(
+            devices=frozenset(device.address for device in snapshot.devices),
+            interface_ids=frozenset(device.interface_id for device in snapshot.devices if device.interface_id),
+            sysvars=frozenset(sysvar.name for sysvar in snapshot.sysvars or ()) or None,
+            programs=frozenset(program.id for program in snapshot.programs or ()) or None,
+        )
 
         # load_snapshot derives the central id from the interface list.
         central_name = self._store.central_id or None
@@ -678,6 +750,44 @@ class LoomClient:
             return
         self._store.apply_triggered_motion(sensors=sensors)
 
+    async def subscribe_events(
+        self,
+        *,
+        subscriptions: Iterable[str] | None = None,
+        timeout: float = _SUBSCRIBE_TIMEOUT_SECONDS,  # noqa: ASYNC109 — part of the contract: False, not an exception
+    ) -> bool:
+        """
+        Open the event stream before the store is filled, and hold its events back.
+
+        Call it before :meth:`bootstrap` and :meth:`start_events` after it:
+        what happens while the snapshot is read then waits in the transport's
+        queue and is applied on top, so nothing falls between the two.
+
+        Returns ``True`` once the daemon acknowledged the subscription.
+        ``False`` when it did not within ``timeout`` seconds, when it rejected
+        the credential, or when the transport was injected and does not report
+        acknowledgements. That is not fatal: the transport keeps connecting, and
+        a first subscribe that succeeds after the snapshot was requested makes
+        the client read the model again.
+
+        Does nothing once :meth:`start_events` runs.
+        """
+        if self._dispatch_task is not None and not self._dispatch_task.done():
+            return self._subscribed
+        self._holding_events = True
+        self._subscribe_settled.clear()
+        await self._open_event_stream(subscriptions=subscriptions)
+        if self._ws_transport_external is not None:
+            return False
+        if not self._subscribed:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._subscribe_settled.wait(), timeout=timeout)
+        if not self._subscribed:
+            _LOGGER.warning(
+                "the event stream is not subscribed yet — continuing; the model is read again once it is",
+            )
+        return self._subscribed
+
     async def start_events(
         self,
         *,
@@ -687,10 +797,24 @@ class LoomClient:
         Open the WS event stream and wire it to the store + bus.
 
         Idempotent: re-calling is a no-op while the loop is alive.
+
+        Without a preceding :meth:`subscribe_events`, events between the
+        snapshot and the first subscribe were not delivered. The client then
+        reads the model once more as soon as the daemon acknowledged the
+        subscription.
         """
         if self._dispatch_task is not None and not self._dispatch_task.done():
             return
+        await self._open_event_stream(subscriptions=subscriptions)
+        self._wire_event_stream()
+        self._dispatch_task = asyncio.create_task(self._dispatch_loop(), name="openccu-loom-dispatch")
+        self._holding_events = False
+        if (oldest_seq := self._loss_while_holding) is not None:
+            self._loss_while_holding = None
+            await self._on_replay_lost(oldest_seq)
 
+    async def _open_event_stream(self, *, subscriptions: Iterable[str] | None) -> None:
+        """Start the WS transport, or restart one that gave up; a no-op while it runs."""
         if self._ws is None:
             self._ws = WsTransport(
                 config=self._config,
@@ -699,6 +823,7 @@ class LoomClient:
                 on_auth_failed=self._on_auth_failed,
                 on_connection_state=self._on_connection_state,
                 on_heartbeat=self._on_heartbeat,
+                on_subscribed=self._on_subscribed,
             )
             await self._ws.start()
         else:
@@ -709,6 +834,8 @@ class LoomClient:
             if subscriptions is not None:
                 await self._ws.subscribe(topics=list(subscriptions))
 
+    def _wire_event_stream(self) -> None:
+        """Subscribe the store and this client to the bus the stream is dispatched on."""
         # Bridge: WS events → store apply_*
         #
         # Cancel any group a previous start_events() left behind first. The
@@ -733,9 +860,7 @@ class LoomClient:
         # withholds it. Same reconcile as a fresh pairing: the device is
         # complete on the daemon side by now, we simply have not loaded it.
         self._wire_group.subscribe(event_type=DeviceReleasedEvent, handler=self._on_device_released)
-
-        # Dispatch loop: WsEnvelope → typed event → bus.publish.
-        self._dispatch_task = asyncio.create_task(self._dispatch_loop(), name="openccu-loom-dispatch")
+        self._wire_group.subscribe(event_type=AlarmPanelChangedEvent, handler=self._on_alarm_panel_changed)
 
     async def close(self) -> None:
         """Tear down WS, HTTP, and all bus subscriptions."""
@@ -769,6 +894,11 @@ class LoomClient:
         if self._wire_group is not None:
             self._wire_group.cancel()
             self._wire_group = None
+        self._pending_reconciles.clear()
+        self._panels_to_read.clear()
+        self._subscribed = False
+        self._holding_events = False
+        self._loss_while_holding = None
         await self._http.close()
 
     # ---- internals ----
@@ -797,7 +927,7 @@ class LoomClient:
         """
         detail = DeviceDetail(**summary.model_dump(), channels=channels)
         self._store.attach_device_detail(detail=detail)
-        if channel_data_points is None:
+        if channel_data_points is None or self._store.get_device(address=summary.address) is None:
             return
         for channel in channels:
             self._store.attach_channel_data_points(
@@ -827,7 +957,7 @@ class LoomClient:
         """
         detail = await self.devices.get_device_detail(address=address)
         self._store.attach_device_detail(detail=detail)
-        if not fetch_data_points:
+        if not fetch_data_points or self._store.get_device(address=address) is None:
             return
         for channel_summary in detail.channels or ():
             if channel_data_points is not None:
@@ -876,9 +1006,10 @@ class LoomClient:
 
         Whatever survives both is still bounded by
         :data:`_MAX_CONCURRENT_RECONCILES`, so even an unforeseen burst walks
-        the daemon a few devices at a time instead of all at once.
+        the daemon a few devices at a time instead of all at once. An address
+        waits for its turn once, however often it is announced meanwhile.
         """
-        if self._closing:
+        if self._closing or not self._store.accepts_central(central=event.payload.central):
             return
         if _is_cache_restore(source=event.payload.source):
             _LOGGER.debug(
@@ -892,10 +1023,18 @@ class LoomClient:
                 event.payload.device_address,
             )
             return
-        self._spawn_background(
-            coro=self._reconcile_new_device(address=event.payload.device_address),
-            name="openccu-loom-reconcile-device",
-        )
+        await self._queue_reconcile(address=event.payload.device_address, name="openccu-loom-reconcile-device")
+
+    async def _queue_reconcile(self, *, address: str, name: str) -> None:
+        """Let a device be read in the background, or the whole model when too many wait already."""
+        if address in self._pending_reconciles:
+            return
+        if len(self._pending_reconciles) >= _MAX_PENDING_RECONCILES:
+            _LOGGER.debug("%d devices wait to be read — reading the whole model instead", _MAX_PENDING_RECONCILES)
+            await self._on_replay_lost(-1)
+            return
+        self._pending_reconciles.add(address)
+        self._spawn_background(coro=self._reconcile_new_device(address=address), name=name)
 
     async def _on_device_released(self, event: DeviceReleasedEvent, /) -> None:
         """
@@ -909,17 +1048,45 @@ class LoomClient:
         bridge never saw the device — so the reconcile fetches the whole graph,
         which is what it does for a new pairing anyway.
         """
-        if self._closing:
+        if self._closing or not self._store.accepts_central(central=event.payload.central):
             return
         address = event.payload.device_address
         if self._store_holds_complete_device(address=address):
             _LOGGER.debug("device.released for %s, already complete in the store — nothing to adopt", address)
             return
         _LOGGER.info("device %s finished onboarding — adopting it", address)
-        self._spawn_background(
-            coro=self._reconcile_new_device(address=address),
-            name="openccu-loom-adopt-released-device",
-        )
+        await self._queue_reconcile(address=address, name="openccu-loom-adopt-released-device")
+
+    async def _on_alarm_panel_changed(self, event: AlarmPanelChangedEvent, /) -> None:
+        """
+        Read the catalogue when a zone appears at runtime.
+
+        The push seeds the panel but does not carry the modes it can be armed
+        in. Each such panel is asked for once; a master command asks again.
+        """
+        unique_id = event.payload.unique_id
+        if self._closing or event.payload.removed or self._store.alarm_panel_modes_known(unique_id=unique_id):
+            self._panels_to_read.discard(unique_id)
+            return
+        if unique_id in self._panels_to_read:
+            return
+        self._panels_to_read.add(unique_id)
+        if not self._reading_panels:
+            self._reading_panels = True
+            self._spawn_background(coro=self._read_new_alarm_panels(), name="openccu-loom-read-alarm-panels")
+
+    async def _read_new_alarm_panels(self) -> None:
+        """Read the panel catalogue until it was asked for after the last new panel arrived."""
+        asked: set[str] = set()
+        try:
+            while self._panels_to_read - asked:
+                asked = set(self._panels_to_read)
+                try:
+                    await self._store.refresh_alarm_panels()
+                except (BaseLoomException, ValueError) as err:
+                    _LOGGER.warning("the arming modes of a new alarm zone could not be read: %s", err)
+        finally:
+            self._reading_panels = False
 
     def _store_holds_complete_device(self, *, address: str) -> bool:
         """
@@ -940,8 +1107,17 @@ class LoomClient:
         """Fetch detail + DPs for a new device and publish a DataPointsCreatedEvent."""
         if self._reconcile_slots is None:
             self._reconcile_slots = asyncio.Semaphore(_MAX_CONCURRENT_RECONCILES)
-        async with self._reconcile_slots:
-            await self._reconcile_new_device_now(address=address)
+        try:
+            async with self._reconcile_slots:
+                # An announcement from here on may name something this read
+                # misses, so it queues the device again.
+                self._pending_reconciles.discard(address)
+                if self._store_holds_complete_device(address=address):
+                    return
+                with self._store.guard_live_updates():
+                    await self._reconcile_new_device_now(address=address)
+        finally:
+            self._pending_reconciles.discard(address)
 
     async def _reconcile_new_device_now(self, *, address: str) -> None:
         """Body of :meth:`_reconcile_new_device`, run while holding a slot."""
@@ -1006,6 +1182,8 @@ class LoomClient:
         REST round trip inline there would sit inside the inbound-ping deadline.
         """
         self._connected = connected
+        if not connected:
+            self._subscribed = False
         if connected and not self._closing:
             self._spawn_background(coro=self._recheck_contract(), name="openccu-loom-recheck-contract")
         await self._bus.publish(event=new_connection_state_changed_event(connected=connected))
@@ -1039,11 +1217,27 @@ class LoomClient:
         one condition a consumer must act on (re-provision, then restart the
         stream) visible.
         """
+        self._subscribed = False
+        self._subscribe_settled.set()
         _LOGGER.error(
             "the daemon rejected this client's credential — the event stream has stopped; "
             "provide a fresh credential and call start_events() again",
         )
         await self._bus.publish(event=new_auth_failed_event(reason="credential_rejected"))
+
+    async def _on_subscribed(self, resumed: bool, /) -> None:
+        """
+        Note that events arrive from here on, and catch up on what came before.
+
+        A subscribe without a cursor replays nothing. Once a snapshot has been
+        requested, whatever happened between it and this moment is missing from
+        both, on the first connection as on a reconnect: that is a loss like
+        the ones the daemon reports.
+        """
+        self._subscribed = True
+        self._subscribe_settled.set()
+        if not resumed and self._snapshot_requested:
+            await self._on_replay_lost(-1)
 
     async def _on_replay_lost(self, oldest_seq: int, /) -> None:
         """
@@ -1055,7 +1249,9 @@ class LoomClient:
         funnel. The re-bootstrap runs as a tracked background task (never
         inline) so the N×M snapshot walk can't block the read loop and trip the
         inbound-ping deadline. De-duplicated two ways: a second trigger while a
-        walk is running or pending is dropped (it is subsumed), and one arriving
+        walk is pending is dropped (it is subsumed), one that arrives after the
+        running walk asked for its snapshot is walked for once more after it,
+        and one arriving
         within ``_REBOOTSTRAP_COOLDOWN_SECONDS`` of the previous walk finishing
         is deferred to the cooldown's end — so a burst can't re-walk the
         snapshot back-to-back, yet the last loss is never lost. That matters
@@ -1066,12 +1262,18 @@ class LoomClient:
         """
         if self._closing:
             return
+        if self._holding_events:
+            # The store is being filled for the first time; start_events() acts on it.
+            self._loss_while_holding = oldest_seq
+            return
+        self._lost_since_snapshot = True
         if self._rebootstrap_task is not None and not self._rebootstrap_task.done():
-            # Expected de-dup, not an error: a fresh full-snapshot re-bootstrap
-            # is already running and will subsume this loss. Kept at DEBUG so a
+            # Expected de-dup, not an error: a full-snapshot re-bootstrap is
+            # already running and either subsumes this loss or, when it has its
+            # snapshot already, is followed by one more. Kept at DEBUG so a
             # burst of replay-lost / queue-overflow triggers can't flood the log.
             _LOGGER.debug(
-                "WS replay lost (oldest_seq=%s) — re-bootstrap already in progress, skipping",
+                "WS replay lost (oldest_seq=%s) — re-bootstrap already in progress",
                 oldest_seq,
             )
             return
@@ -1111,8 +1313,8 @@ class LoomClient:
         refills the store correctly while the consumer above it learns nothing
         until it is reloaded.
 
-        One hook, replacing any previous one; pass ``None`` to clear. Failures
-        are logged and swallowed, like the walk itself.
+        One hook, replacing any previous one; pass ``None`` to clear. When it
+        raises, the walk counts as failed and both are repeated.
         """
         self._rebootstrap_hook = hook
 
@@ -1123,7 +1325,47 @@ class LoomClient:
 
     async def _run_rebootstrap(self) -> None:
         """
-        Body of the replay-lost re-bootstrap; logs and swallows failures.
+        Read the model again until one walk succeeds, then see whether that was enough.
+
+        A failed walk is repeated after a wait (:data:`_REBOOTSTRAP_RETRY_SECONDS`),
+        because the store stays outdated until one succeeds and the transport
+        reports a loss only once. :meth:`close` ends it.
+        """
+        attempt = 0
+        try:
+            while True:
+                try:
+                    await self._rebootstrap_once()
+                    break
+                except Exception as err:
+                    delay = _REBOOTSTRAP_RETRY_SECONDS[min(attempt, len(_REBOOTSTRAP_RETRY_SECONDS) - 1)]
+                    attempt += 1
+                    _LOGGER.warning(
+                        "re-bootstrap after replay_lost failed (attempt %d), next one in %.0fs: %s",
+                        attempt,
+                        delay,
+                        err,
+                        exc_info=attempt == 1,
+                    )
+                    await asyncio.sleep(delay)
+        finally:
+            # Stamp completion (success or cancellation) so the cooldown in
+            # _on_replay_lost spaces out the next walk. On a cancelled walk
+            # (close()) the stamp is harmless — _closing then short-circuits
+            # _on_replay_lost before it is ever read.
+            self._last_rebootstrap_finished = asyncio.get_running_loop().time()
+        if attempt:
+            _LOGGER.info("re-bootstrap succeeded after %d failed attempts", attempt)
+        if self._lost_since_snapshot and not self._closing:
+            _LOGGER.debug("events were lost while the model was read — reading it once more")
+            self._rebootstrap_task = asyncio.create_task(
+                self._run_deferred_rebootstrap(_REBOOTSTRAP_COOLDOWN_SECONDS),
+                name="openccu-loom-rebootstrap-deferred",
+            )
+
+    async def _rebootstrap_once(self) -> None:
+        """
+        Walk the model once and let the layer above repeat its half.
 
         Waits for the daemon's readiness first, like the initial start does: a
         loss right after a daemon restart (its seq restarts at 1) would
@@ -1133,18 +1375,68 @@ class LoomClient:
         :attr:`LoomConfig.readiness_wait_seconds`, and a timeout is not fatal —
         the walk runs anyway.
         """
-        try:
-            await self.wait_until_ready()
+        await self.wait_until_ready()
+        with self._store.guard_live_updates():
+            # Losses reported so far lie before the snapshot this asks for.
+            self._lost_since_snapshot = False
+            self._last_inventory = None
             await self.bootstrap()
+            await self._drop_vanished()
             if (hook := self._rebootstrap_hook) is not None:
                 await hook()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            _LOGGER.exception("re-bootstrap after replay_lost failed")
-        finally:
-            # Stamp completion (success, failure, or cancellation) so the
-            # cooldown in _on_replay_lost spaces out the next walk. On a
-            # cancelled walk (close()) the stamp is harmless — _closing then
-            # short-circuits _on_replay_lost before it is ever read.
-            self._last_rebootstrap_finished = asyncio.get_running_loop().time()
+
+    async def _drop_vanished(self) -> None:
+        """
+        Remove what the CCU lost while this client was not listening.
+
+        A removal is announced once. What the store holds beyond the fresh
+        snapshot is a candidate; it is removed only when the daemon has finished
+        its bring-up and answers 404 for it by name, because an interface that
+        is still loading leaves its devices out of a snapshot as well.
+        """
+        inventory = self._last_inventory
+        central = self._store.central_id
+        if inventory is None or not central:
+            return
+        devices = [
+            device
+            for device in self._store.devices
+            if device.address not in inventory.devices and device.interface_id in inventory.interface_ids
+        ]
+        sysvars = [v.name for v in self._store.sysvars if inventory.sysvars and v.name not in inventory.sysvars]
+        programs = [p.id for p in self._store.programs if inventory.programs and p.id not in inventory.programs]
+        if not (devices or sysvars or programs):
+            return
+        readiness = await self.get_readiness()
+        if readiness is None or not readiness.ready:
+            return
+        for device in devices:
+            address, interface_id = device.address, device.interface_id
+            if (
+                interface_id is None
+                or not await self._is_gone(read=self.devices.get_device_detail(address=address))
+                or self._store.created_during_walk(address=address)
+                or self._store.get_device(address=address) is not device
+            ):
+                continue
+            _LOGGER.info("device %s was removed while events were lost", address)
+            event = new_device_removed_event(device_address=address, interface_id=interface_id, central=central)
+            self._store.apply_device_removed(payload=event.payload)
+            await self._bus.publish(event=event)
+        for name in sysvars:
+            if await self._is_gone(read=self.hub.get_sysvar(name=name)):
+                self._store.drop_sysvar(name=name)
+        for program_id in programs:
+            if await self._is_gone(read=self.hub.get_program(program_id=program_id)):
+                self._store.drop_program(program_id=program_id)
+
+    @staticmethod
+    async def _is_gone(*, read: Awaitable[object]) -> bool:
+        """Return whether reading an object answers that it does not exist; any other failure says nothing."""
+        try:
+            await read
+        except LoomNotFoundError:
+            return True
+        except (BaseLoomException, ValueError) as err:
+            _LOGGER.debug("could not confirm a removal: %s", err)
+        return False

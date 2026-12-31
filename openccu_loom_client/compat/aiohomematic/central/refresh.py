@@ -53,6 +53,7 @@ from openccu_loom_client.compat.aiohomematic._upstream import (
     OptimisticRollbackEvent,
     ParamsetKey,
 )
+from openccu_loom_client.compat.aiohomematic.model.combined import PARAMETER_DOOR_STATE
 from openccu_loom_client.compat.aiohomematic.model.custom import CustomDpGarage, custom_unique_id
 from openccu_loom_client.compat.aiohomematic.model.hub import legacy_sysvar_unique_id
 from openccu_loom_client.compat.aiohomematic.model.last_seen import publish_last_seen_changed
@@ -130,12 +131,12 @@ def _device_attrs(*, store: LoomStore, address: str) -> tuple[str, str, str | No
     return device.interface_id or "", device.model or "", device.name
 
 
-def _trigger_type(*, token: str) -> DeviceTriggerEventType:
-    """Map the daemon's short token (``keypress``) to the aiohomematic member."""
+def _trigger_type(*, token: str) -> DeviceTriggerEventType | None:
+    """Map the daemon's short token (``keypress``) to the aiohomematic member, ``None`` if there is none."""
     for member in DeviceTriggerEventType:
         if token in (member.short, member.value):
             return member
-    return DeviceTriggerEventType.KEYPRESS
+    return None
 
 
 def _wire_value_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEventBus) -> None:
@@ -174,6 +175,8 @@ def _wire_value_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
             )
         # The door mode is composed here, so the daemon pushes nothing for it.
         if isinstance(cdp, CustomDpGarage) and cdp.door_mode is not None:
+            if event.payload.parameter == PARAMETER_DOOR_STATE:
+                cdp.door_mode.note_door_state()
             await _emit(ts=event.ts, event_key=cdp.door_mode.unique_id)
 
     async def on_custom(event: CustomDataPointStateChangedEvent) -> None:
@@ -252,13 +255,21 @@ def _wire_trigger_and_rollback(
 ) -> None:
     """Bridge device triggers and optimistic rollbacks to their aiohomematic events."""
 
+    unknown_trigger_types: set[str] = set()
+
     async def on_trigger(event: LoomDeviceTriggerEvent) -> None:
         p = event.payload
+        if (trigger_type := _trigger_type(token=p.event_type)) is None:
+            # An automation would take it for a button press, so it is dropped.
+            if p.event_type not in unknown_trigger_types:
+                unknown_trigger_types.add(p.event_type)
+                _LOGGER.warning("ignoring device triggers of the unknown type %r", p.event_type)
+            return
         interface_id, model, device_name = _device_attrs(store=store, address=p.device_address)
         await ha_bus.publish(
             event=DeviceTriggerEvent(
                 timestamp=datetime.now(tz=UTC),
-                trigger_type=_trigger_type(token=p.event_type),
+                trigger_type=trigger_type,
                 model=model,
                 interface_id=p.interface_id or interface_id,
                 device_address=p.device_address,
@@ -282,7 +293,7 @@ def _wire_trigger_and_rollback(
                 eg := event_group_resolver(
                     device_address=p.device_address,
                     channel_no=p.channel,
-                    event_type=_trigger_type(token=p.event_type),
+                    event_type=trigger_type,
                 )
             )
             and p.parameter.lower() in eg.event_types
@@ -487,6 +498,9 @@ def _wire_central_and_lifecycle(
 
     async def on_central_state(event: LoomCentralStateChangedEvent) -> None:
         p = event.payload
+        # One daemon may serve several CCUs, and each broadcasts its state here.
+        if not p.central or p.central not in (store.central_name, store.central_id):
+            return
         await ha_bus.publish(
             event=CentralStateChangedEvent(
                 timestamp=datetime.now(tz=UTC),

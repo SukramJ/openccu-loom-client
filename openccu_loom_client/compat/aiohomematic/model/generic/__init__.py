@@ -144,9 +144,16 @@ class _GenericEntitySurface(_GenericProtocolSurface):
         return False
 
     @property
+    def _is_safety_relevant(self) -> bool:
+        # The daemon's classification of the data point as a smoke, water or gas detector.
+        return self._outage is not None and self.unique_id in self._outage.detector_unique_ids
+
+    @property
     def available(self) -> bool:
+        if self._is_cut_off:
+            return False
         device = self.device
-        return bool(device.available) if device is not None else True
+        return device is not None and bool(device.available)
 
     @property
     def enabled_default(self) -> bool:
@@ -357,6 +364,10 @@ class DpAction(_GenericEntitySurface, DataPoint):
     """Write-only parameter with no value list."""
 
     _category: ClassVar[DataPointCategory] = DataPointCategory.Action
+
+    async def send_value(self, *, value: Any, priority: str | None = None, retry: bool | None = False) -> None:
+        """Send the value; at most once unless the caller asks for a repeat, as in aiohomematic."""
+        await super().send_value(value=value, priority=priority, retry=retry)
 
     async def send_action(self, *, value: Any = True) -> None:
         """Send the given value to the write-only parameter."""

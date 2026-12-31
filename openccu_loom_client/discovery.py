@@ -35,6 +35,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from openccu_loom_client.config import is_base_path
+
 __all__ = [
     "DiscoveredDaemon",
     "parse_txt_record",
@@ -103,19 +105,20 @@ def parse_txt_record(*, properties: Mapping[str, str | bytes | None]) -> Discove
     Parse the TXT properties of an ``_openccu-loom._tcp`` service.
 
     Bytes values are decoded as UTF-8; an undecodable, ``None`` or empty value
-    is absent, as is a number that is not plain decimal. Never raises.
+    is absent, as is a number that is not plain decimal and a path that is not
+    a plain absolute one. Never raises.
     """
     values = _normalise(properties=properties)
     return DiscoveredDaemon(
         txtvers=_decimal(value=values.get("txtvers")),
-        path=values.get("path"),
+        path=_path(value=values.get("path")),
         api_version=values.get("api_version"),
         tls=_flag(value=values.get("tls")),
         instance=values.get("instance"),
         centrals=_decimal(value=values.get("centrals")),
         ccus=tuple(_items(value=values.get("ccus"))),
         deploy=values.get("deploy"),
-        ingress=values.get("ingress"),
+        ingress=_path(value=values.get("ingress")),
         login_paths=frozenset(_items(value=values.get("auth"))),
         instance_id=values.get("id"),
         keys=tuple(_items(value=values.get("keys"))),
@@ -152,6 +155,11 @@ def _text(*, value: object) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
+
+
+def _path(*, value: str | None) -> str | None:
+    """Return a plain absolute path as sent, anything else as ``None``."""
+    return value if value is not None and is_base_path(path=value) else None
 
 
 def _decimal(*, value: str | None) -> int | None:

@@ -38,6 +38,12 @@ if TYPE_CHECKING:
 
 _LOGGER: Final = logging.getLogger(__name__)
 
+# Custom data points that open or close a way into the building, by the kind
+# the daemon classifies them with (openccu-loom ``internal/model/custom``,
+# ``KindLock`` / ``KindCoverGarage``).
+_ENTRANCE_KINDS: Final = frozenset({"lock", "cover_garage"})
+_LOCK_CATEGORY: Final = "lock"
+
 
 class CustomDataPoint:
     """Store-aware wrapper around one aggregated CDP on one device."""
@@ -115,6 +121,11 @@ class CustomDataPoint:
         return self._store.get_device(address=self._device_address)
 
     @property
+    def is_entrance(self) -> bool:
+        """Return whether this is a lock or a garage door."""
+        return self._summary.kind in _ENTRANCE_KINDS or self._summary.category == _LOCK_CATEGORY
+
+    @property
     def supported_operations(self) -> tuple[str, ...]:
         """Return the operations supported by this custom data point."""
         return tuple(self._summary.supported_operations or ())
@@ -140,7 +151,9 @@ class CustomDataPoint:
         don't need a client release.
 
         An operation the daemon did not send because a newer command was is
-        no failure: the newer one stands.
+        no failure: the newer one stands. For a lock or a garage door it is
+        one, and :class:`LoomSupersededError` is raised: whoever sent "lock"
+        must learn that the door was not locked by it.
         """
         try:
             await self._store.invoke_custom_data_point(
@@ -151,6 +164,8 @@ class CustomDataPoint:
                 priority=priority,
             )
         except LoomSupersededError:
+            if self.is_entrance:
+                raise
             _LOGGER.debug("%s of %s/%s superseded by a newer command", operation, self._device_address, self.name)
             return
         await self._after_invoke(operation=operation)

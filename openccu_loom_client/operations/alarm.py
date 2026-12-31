@@ -25,9 +25,8 @@ deliberate and has no compatibility shim on either side.
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     AlarmArmAccepted,
     AlarmCode,
@@ -84,7 +83,7 @@ class AlarmOperations(_OperationsBase):
         Wire: ``GET /alarm/zones/{id}/readiness`` — a map keyed by
         alarm mode.
         """
-        payload = await self._transport.request(method="GET", path=f"/alarm/zones/{quote(zone_id, safe='')}/readiness")
+        payload = await self._transport.request(method="GET", path=f"/alarm/zones/{path_segment(zone_id)}/readiness")
         items = payload if isinstance(payload, dict) else {}
         return {mode: AlarmModeReadiness.model_validate(entry) for mode, entry in items.items()}
 
@@ -96,7 +95,7 @@ class AlarmOperations(_OperationsBase):
 
     async def get_zone(self, *, zone_id: str) -> AlarmZone:
         """Return one alarm zone's config. Wire: ``GET /alarm/zones/{id}``."""
-        payload = await self._transport.request(method="GET", path=f"/alarm/zones/{quote(zone_id, safe='')}")
+        payload = await self._transport.request(method="GET", path=f"/alarm/zones/{path_segment(zone_id)}")
         return AlarmZone.model_validate(payload)
 
     async def create_zone(self, *, zone: AlarmZone | AlarmZoneCreate) -> AlarmZone:
@@ -124,19 +123,19 @@ class AlarmOperations(_OperationsBase):
         """Replace a zone's config. Wire: ``PUT /alarm/zones/{id}``. Idempotent."""
         await self._transport.request(
             method="PUT",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}",
+            path=f"/alarm/zones/{path_segment(zone_id)}",
             json_body=self._to_json_body(zone),
             allow_retry=True,
         )
 
     async def delete_zone(self, *, zone_id: str) -> None:
         """Delete an alarm zone. Wire: ``DELETE /alarm/zones/{id}``."""
-        await self._transport.request(method="DELETE", path=f"/alarm/zones/{quote(zone_id, safe='')}")
+        await self._transport.request(method="DELETE", path=f"/alarm/zones/{path_segment(zone_id)}")
 
     async def list_zone_sensors(self, *, zone_id: str) -> list[AlarmSensor]:
         """List one zone's enrolled sensors. Wire: ``GET /alarm/zones/{id}/sensors``."""
         return await self._request_list(
-            method="GET", path=f"/alarm/zones/{quote(zone_id, safe='')}/sensors", model=AlarmSensor
+            method="GET", path=f"/alarm/zones/{path_segment(zone_id)}/sensors", model=AlarmSensor
         )
 
     async def replace_zone_sensors(self, *, zone_id: str, sensors: list[AlarmSensor]) -> None:
@@ -148,7 +147,7 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/sensors",
+            path=f"/alarm/zones/{path_segment(zone_id)}/sensors",
             json_body=[self._to_json_body(sensor) for sensor in sensors],
             allow_retry=True,
         )
@@ -156,7 +155,7 @@ class AlarmOperations(_OperationsBase):
     async def list_zone_outputs(self, *, zone_id: str) -> list[AlarmOutput]:
         """List one zone's enrolled outputs. Wire: ``GET /alarm/zones/{id}/outputs``."""
         return await self._request_list(
-            method="GET", path=f"/alarm/zones/{quote(zone_id, safe='')}/outputs", model=AlarmOutput
+            method="GET", path=f"/alarm/zones/{path_segment(zone_id)}/outputs", model=AlarmOutput
         )
 
     async def replace_zone_outputs(self, *, zone_id: str, outputs: list[AlarmOutput]) -> None:
@@ -167,7 +166,7 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/outputs",
+            path=f"/alarm/zones/{path_segment(zone_id)}/outputs",
             json_body=[self._to_json_body(output) for output in outputs],
             allow_retry=True,
         )
@@ -249,9 +248,7 @@ class AlarmOperations(_OperationsBase):
         contributing data point oldest first, so "what else went off
         while the alarm ran" is answerable after the fact.
         """
-        payload = await self._transport.request(
-            method="GET", path=f"/alarm/incidents/{quote(str(incident_id), safe='')}"
-        )
+        payload = await self._transport.request(method="GET", path=f"/alarm/incidents/{path_segment(incident_id)}")
         return AlarmIncident.model_validate(payload)
 
     # ---- verbs ----
@@ -288,7 +285,7 @@ class AlarmOperations(_OperationsBase):
             body["code"] = code
         payload = await self._transport.request(
             method="POST",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/arm",
+            path=f"/alarm/zones/{path_segment(zone_id)}/arm",
             json_body=body,
             allow_retry=False,
         )
@@ -302,7 +299,7 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/disarm",
+            path=f"/alarm/zones/{path_segment(zone_id)}/disarm",
             json_body={"code": code} if code is not None else {},
             allow_retry=False,
         )
@@ -315,7 +312,7 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/silence",
+            path=f"/alarm/zones/{path_segment(zone_id)}/silence",
             json_body={"code": code} if code is not None else {},
             allow_retry=False,
         )
@@ -328,7 +325,7 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/acknowledge",
+            path=f"/alarm/zones/{path_segment(zone_id)}/acknowledge",
             json_body={"code": code} if code is not None else {},
             allow_retry=False,
         )
@@ -392,7 +389,7 @@ class AlarmOperations(_OperationsBase):
         to, so a routine call adds no radio traffic.
         """
         payload = await self._transport.request(
-            method="POST", path=f"/alarm/zones/{quote(zone_id, safe='')}/reset-motion", allow_retry=False
+            method="POST", path=f"/alarm/zones/{path_segment(zone_id)}/reset-motion", allow_retry=False
         )
         return AlarmMotionResetResult.model_validate(payload)
 
@@ -456,7 +453,7 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/walktest/start",
+            path=f"/alarm/zones/{path_segment(zone_id)}/walktest/start",
             allow_retry=False,
         )
 
@@ -469,13 +466,13 @@ class AlarmOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/alarm/zones/{quote(zone_id, safe='')}/walktest/stop",
+            path=f"/alarm/zones/{path_segment(zone_id)}/walktest/stop",
             allow_retry=True,
         )
 
     async def get_walk_test_status(self, *, zone_id: str) -> AlarmWalkTestStatus:
         """Return the walk-test progress. Wire: ``GET /alarm/zones/{id}/walktest``."""
-        payload = await self._transport.request(method="GET", path=f"/alarm/zones/{quote(zone_id, safe='')}/walktest")
+        payload = await self._transport.request(method="GET", path=f"/alarm/zones/{path_segment(zone_id)}/walktest")
         return AlarmWalkTestStatus.model_validate(payload)
 
     # ---- output test ----
@@ -492,7 +489,7 @@ class AlarmOperations(_OperationsBase):
             body["optical_only"] = optical_only
         await self._transport.request(
             method="POST",
-            path=f"/alarm/outputs/{quote(output_id, safe='')}/test",
+            path=f"/alarm/outputs/{path_segment(output_id)}/test",
             json_body=body,
             allow_retry=False,
         )
@@ -505,7 +502,7 @@ class AlarmOperations(_OperationsBase):
 
     async def get_code(self, *, code_id: str) -> AlarmCode:
         """Return one alarm code's metadata. Wire: ``GET /alarm/codes/{id}``."""
-        payload = await self._transport.request(method="GET", path=f"/alarm/codes/{quote(code_id, safe='')}")
+        payload = await self._transport.request(method="GET", path=f"/alarm/codes/{path_segment(code_id)}")
         return AlarmCode.model_validate(payload)
 
     async def create_code(self, *, request: AlarmCodeRequest) -> AlarmCode:
@@ -526,11 +523,11 @@ class AlarmOperations(_OperationsBase):
         """Replace an alarm code. Wire: ``PUT /alarm/codes/{id}``. Idempotent."""
         await self._transport.request(
             method="PUT",
-            path=f"/alarm/codes/{quote(code_id, safe='')}",
+            path=f"/alarm/codes/{path_segment(code_id)}",
             json_body=self._to_json_body(request),
             allow_retry=True,
         )
 
     async def delete_code(self, *, code_id: str) -> None:
         """Delete an alarm code. Wire: ``DELETE /alarm/codes/{id}``."""
-        await self._transport.request(method="DELETE", path=f"/alarm/codes/{quote(code_id, safe='')}")
+        await self._transport.request(method="DELETE", path=f"/alarm/codes/{path_segment(code_id)}")

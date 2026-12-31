@@ -15,7 +15,7 @@ from http import HTTPStatus
 from typing import Any
 
 from openccu_loom_client.exceptions import LoomHttpError
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     AcceptInboxDeviceRequest,
     CalculatedDPDetail,
@@ -82,7 +82,7 @@ class DevicesOperations(_OperationsBase):
 
         Wire: ``GET /devices/{addr}``.
         """
-        payload = await self._transport.request(method="GET", path=f"/devices/{address}")
+        payload = await self._transport.request(method="GET", path=f"/devices/{path_segment(address)}")
         return DeviceDetail.model_validate(payload)
 
     async def list_channels(self, *, address: str) -> list[ChannelSummary]:
@@ -91,7 +91,9 @@ class DevicesOperations(_OperationsBase):
 
         Wire: ``GET /devices/{addr}/channels``.
         """
-        return await self._request_list(method="GET", path=f"/devices/{address}/channels", model=ChannelSummary)
+        return await self._request_list(
+            method="GET", path=f"/devices/{path_segment(address)}/channels", model=ChannelSummary
+        )
 
     async def list_data_points(
         self,
@@ -106,7 +108,7 @@ class DevicesOperations(_OperationsBase):
         """
         return await self._request_list(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/data-points",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/data-points",
             model=DataPointSummary,
         )
 
@@ -124,7 +126,7 @@ class DevicesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/data-points/{parameter}",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/data-points/{path_segment(parameter)}",
         )
         return DataPointSummary.model_validate(payload)
 
@@ -138,7 +140,7 @@ class DevicesOperations(_OperationsBase):
         """
         return await self._request_list(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/calc-dps",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/calc-dps",
             model=CalculatedDPSummary,
         )
 
@@ -150,7 +152,7 @@ class DevicesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/calc-dps/{name}",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/calc-dps/{path_segment(name)}",
         )
         return CalculatedDPDetail.model_validate(payload)
 
@@ -172,7 +174,7 @@ class DevicesOperations(_OperationsBase):
         The surgical counterpart to :meth:`refresh_all` (re-pulls descriptions
         and master values for one device). Wire: ``POST /devices/{address}/reload``.
         """
-        await self._transport.request(method="POST", path=f"/devices/{address}/reload")
+        await self._transport.request(method="POST", path=f"/devices/{path_segment(address)}/reload")
 
     async def reload_channel_config(self, *, address: str, channel: int) -> None:
         """
@@ -180,7 +182,9 @@ class DevicesOperations(_OperationsBase):
 
         Wire: ``POST /devices/{address}/channels/{channel}/reload``.
         """
-        await self._transport.request(method="POST", path=f"/devices/{address}/channels/{channel}/reload")
+        await self._transport.request(
+            method="POST", path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/reload"
+        )
 
     async def export_device_definition(self, *, address: str) -> bytes:
         """
@@ -190,7 +194,9 @@ class DevicesOperations(_OperationsBase):
         archive bytes (the daemon assembles the same layout aiohomematic's
         ``export_device_definition`` writes).
         """
-        return await self._transport.request_bytes(method="GET", path=f"/devices/{address}/export-definition")
+        return await self._transport.request_bytes(
+            method="GET", path=f"/devices/{path_segment(address)}/export-definition"
+        )
 
     async def get_device_icon(self, *, address: str) -> bytes | None:
         """
@@ -212,7 +218,7 @@ class DevicesOperations(_OperationsBase):
         on the problem's type URI.
         """
         try:
-            return await self._transport.request_bytes(method="GET", path=f"/devices/{address}/icon")
+            return await self._transport.request_bytes(method="GET", path=f"/devices/{path_segment(address)}/icon")
         except LoomHttpError as exc:
             if exc.status == HTTPStatus.NOT_FOUND:
                 return None
@@ -226,7 +232,7 @@ class DevicesOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PATCH",
-            path=f"/devices/{address}",
+            path=f"/devices/{path_segment(address)}",
             json_body={"name": name},
             allow_retry=False,
         )
@@ -237,7 +243,7 @@ class DevicesOperations(_OperationsBase):
 
         Wire: ``DELETE /devices/{addr}``.
         """
-        await self._transport.request(method="DELETE", path=f"/devices/{address}")
+        await self._transport.request(method="DELETE", path=f"/devices/{path_segment(address)}")
 
     async def update_firmware(self, *, address: str) -> None:
         """
@@ -251,7 +257,7 @@ class DevicesOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/devices/{address}/firmware/update",
+            path=f"/devices/{path_segment(address)}/firmware/update",
             allow_retry=False,
         )
 
@@ -295,7 +301,7 @@ class DevicesOperations(_OperationsBase):
         body = AcceptInboxDeviceRequest(name=name, include_channels=include_channels, rooms=rooms, functions=functions)
         json_body = self._to_json_body(body) or None
         await self._transport.request(
-            method="POST", path=f"/devices/{address}/accept", json_body=json_body, allow_retry=False
+            method="POST", path=f"/devices/{path_segment(address)}/accept", json_body=json_body, allow_retry=False
         )
 
     async def release_device(self, *, address: str) -> None:
@@ -315,7 +321,9 @@ class DevicesOperations(_OperationsBase):
         Not retried: it is a POST with an effect, and the 404 above makes a
         blind repeat indistinguishable from a genuine miss.
         """
-        await self._transport.request(method="POST", path=f"/devices/{address}/release", allow_retry=False)
+        await self._transport.request(
+            method="POST", path=f"/devices/{path_segment(address)}/release", allow_retry=False
+        )
 
     # ---- UI schema / config snapshots ----
 
@@ -341,7 +349,7 @@ class DevicesOperations(_OperationsBase):
             params["expert"] = expert
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/ui-schema",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/ui-schema",
             params=params,
         )
         return dict(payload or {})
@@ -356,7 +364,7 @@ class DevicesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/config/export",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/config/export",
             params={"paramset": paramset},
         )
         return ExportedConfiguration.model_validate(payload)
@@ -369,7 +377,7 @@ class DevicesOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/devices/{address}/channels/{channel}/config/import",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/config/import",
             json_body=self._to_json_body(configuration),
             allow_retry=False,
         )

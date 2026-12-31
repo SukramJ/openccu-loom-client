@@ -6,9 +6,8 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     AlarmMessage,
     Area,
@@ -41,14 +40,14 @@ class HubOperations(_OperationsBase):
         counterpart in this façade otherwise, and the store needs one to
         refresh a program after a push that carries no payload.
         """
-        payload = await self._transport.request(method="GET", path=f"/programs/{quote(program_id, safe='')}")
+        payload = await self._transport.request(method="GET", path=f"/programs/{path_segment(program_id)}")
         return ProgramSummary.model_validate(payload)
 
     async def execute_program(self, *, program_id: str) -> None:
         """Wire: ``POST /programs/{id}/execute``."""
         await self._transport.request(
             method="POST",
-            path=f"/programs/{program_id}/execute",
+            path=f"/programs/{path_segment(program_id)}/execute",
             allow_retry=False,
         )
 
@@ -61,7 +60,7 @@ class HubOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PATCH",
-            path=f"/programs/{program_id}",
+            path=f"/programs/{path_segment(program_id)}",
             json_body={"active": active},
             allow_retry=True,
         )
@@ -144,14 +143,14 @@ class HubOperations(_OperationsBase):
             body["value_list"] = value_list
         await self._transport.request(
             method="PATCH",
-            path=f"/sysvars/{quote(name, safe='')}",
+            path=f"/sysvars/{path_segment(name)}",
             json_body=body,
             allow_retry=True,
         )
 
     async def get_sysvar(self, *, name: str) -> SysvarSummary:
         """Return one system variable by name. Wire: ``GET /sysvars/{name}``."""
-        payload = await self._transport.request(method="GET", path=f"/sysvars/{quote(name, safe='')}")
+        payload = await self._transport.request(method="GET", path=f"/sysvars/{path_segment(name)}")
         return SysvarSummary.model_validate(payload)
 
     async def set_sysvar(self, *, name: str, value: Any) -> None:
@@ -164,14 +163,14 @@ class HubOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/sysvars/{quote(name, safe='')}",
+            path=f"/sysvars/{path_segment(name)}",
             json_body={"value": value},
             allow_retry=True,
         )
 
     async def delete_sysvar(self, *, name: str) -> None:
         """Delete a system variable by name. Wire: ``DELETE /sysvars/{name}``."""
-        await self._transport.request(method="DELETE", path=f"/sysvars/{quote(name, safe='')}")
+        await self._transport.request(method="DELETE", path=f"/sysvars/{path_segment(name)}")
 
     async def fetch_system_variables(self, *, central_name: str | None = None) -> None:
         """
@@ -205,7 +204,7 @@ class HubOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/alarm-messages/{message_id}/ack",
+            path=f"/alarm-messages/{path_segment(message_id)}/ack",
             allow_retry=True,
         )
 
@@ -221,7 +220,7 @@ class HubOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/service-messages/{message_id}/ack",
+            path=f"/service-messages/{path_segment(message_id)}/ack",
             allow_retry=True,
         )
 
@@ -284,7 +283,7 @@ class HubOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/areas/{quote(area_id, safe='')}",
+            path=f"/areas/{path_segment(area_id)}",
             json_body=self._to_json_body(area),
             allow_retry=True,
         )
@@ -296,7 +295,7 @@ class HubOperations(_OperationsBase):
         Wire: ``DELETE /areas/{id}``. The rooms themselves survive — they
         simply end up unassigned.
         """
-        await self._transport.request(method="DELETE", path=f"/areas/{quote(area_id, safe='')}")
+        await self._transport.request(method="DELETE", path=f"/areas/{path_segment(area_id)}")
 
     async def replace_area_rooms(self, *, area_id: str, rooms: list[AreaRoomRef]) -> None:
         """
@@ -308,7 +307,7 @@ class HubOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/areas/{quote(area_id, safe='')}/rooms",
+            path=f"/areas/{path_segment(area_id)}/rooms",
             json_body=[self._to_json_body(room) for room in rooms],
             allow_retry=True,
         )

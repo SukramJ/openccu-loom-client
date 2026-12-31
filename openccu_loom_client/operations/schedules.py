@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     CopyProfileRequest,
     CopyScheduleRequest,
@@ -98,7 +98,7 @@ class SchedulesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/week_profile",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/week_profile",
         )
         return WeekProfileResponse.model_validate(payload)
 
@@ -112,7 +112,7 @@ class SchedulesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/channels/{channel}/schedule",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/schedule",
         )
         return Schedule.model_validate(payload)
 
@@ -135,7 +135,7 @@ class SchedulesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="PUT",
-            path=f"/devices/{address}/channels/{channel}/schedule",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/schedule",
             json_body=self._to_json_body(schedule),
             allow_retry=True,
         )
@@ -150,7 +150,7 @@ class SchedulesOperations(_OperationsBase):
         body = SetActiveProfileRequest(profile=profile)
         await self._transport.request(
             method="POST",
-            path=f"/devices/{address}/channels/{channel}/schedule/active-profile",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/schedule/active-profile",
             json_body=body.model_dump(mode="json"),
             allow_retry=False,
         )
@@ -166,7 +166,7 @@ class SchedulesOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/devices/{address}/channels/{channel}/week_profile/channel-locks/{key}",
+            path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/week_profile/channel-locks/{path_segment(key)}",
             json_body={"enabled": enabled},
             allow_retry=True,
         )
@@ -181,7 +181,7 @@ class SchedulesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/devices/{address}/schedule",
+            path=f"/devices/{path_segment(address)}/schedule",
         )
         return Schedule.model_validate(payload)
 
@@ -194,7 +194,7 @@ class SchedulesOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="PUT",
-            path=f"/devices/{address}/schedule",
+            path=f"/devices/{path_segment(address)}/schedule",
             json_body=self._to_json_body(schedule),
             allow_retry=True,
         )
@@ -209,7 +209,7 @@ class SchedulesOperations(_OperationsBase):
         body = SetActiveProfileRequest(profile=profile)
         await self._transport.request(
             method="POST",
-            path=f"/devices/{address}/schedule/active-profile",
+            path=f"/devices/{path_segment(address)}/schedule/active-profile",
             json_body=body.model_dump(mode="json"),
             allow_retry=False,
         )
@@ -228,7 +228,7 @@ class SchedulesOperations(_OperationsBase):
         body = CopyScheduleRequest(target_device_address=dst_address)
         await self._transport.request(
             method="POST",
-            path=f"/devices/{src_address}/schedules/copy",
+            path=f"/devices/{path_segment(src_address)}/schedules/copy",
             json_body=body.model_dump(mode="json"),
             allow_retry=False,
         )
@@ -258,7 +258,7 @@ class SchedulesOperations(_OperationsBase):
         )
         await self._transport.request(
             method="POST",
-            path=f"/devices/{device_address}/channels/{channel}/week_profile/copy",
+            path=f"/devices/{path_segment(device_address)}/channels/{path_segment(channel)}/week_profile/copy",
             json_body=body.model_dump(mode="json"),
             allow_retry=False,
         )

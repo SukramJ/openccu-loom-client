@@ -165,7 +165,7 @@ class ChannelEventGroup:
     def available(self) -> bool:
         """Return whether the owning device is available."""
         device = self.device
-        return bool(getattr(device, "available", True)) if device is not None else True
+        return device is not None and bool(getattr(device, "available", True))
 
     @property
     def last_triggered_event(self) -> TriggeredEvent | None:

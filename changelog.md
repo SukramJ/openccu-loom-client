@@ -1,3 +1,57 @@
+# Version 2026.12.21 (2026-12-31)
+
+Behaviour that changes for users of Home Assistant:
+
+- **Locks, garage doors, alarm panels and smoke, water and gas detectors become
+  unavailable after five minutes without a connection to the daemon** and
+  return with it. Everything else keeps its last state, as before.
+- **An unknown state is reported as unknown**, for locks, sirens, valves,
+  switches, lights and covers. A garage door mode no longer shows the last
+  command after the door has arrived.
+- **A command to a lock or a garage door that a newer one overtook raises an
+  error** (`LoomSupersededError`). For everything else it is still only logged.
+- **A button press is sent at most once**, as is every other write to an ACTION
+  parameter. When the connection breaks while the daemon executes it,
+  `LoomWriteOutcomeUnknownError` says so. `retry=False` is respected.
+- **The master alarm panel asks every zone** and names those it could not arm
+  or disarm (`LoomAlarmZonesError`). The arming modes of a zone created at
+  runtime are read.
+- **A rejected credential is reported at once** and starts the
+  re-authentication.
+- Alarm and service messages are updated when one replaces another without a
+  change of their number.
+- System variables, programs and devices deleted while the connection was down
+  are removed.
+
+Connection:
+
+- Events during start-up are no longer lost: new `LoomClient.subscribe_events()`,
+  to be called before `bootstrap()`. A reconnect that cannot continue reads the
+  model again; a failed read is repeated until it succeeds; live updates win
+  over older answers.
+- Pairing checks the certificate on every connection, does not follow
+  redirects, polls at most once a second and ends when the code expires. The
+  token is fetched only from the certificate seen first. For a box this also
+  holds when it names none and the check is off.
+- Answers have a size limit: 256 MiB for data and downloads, 1 MiB for daemon
+  information, pairing and errors. New `LoomUnusableAnswerError`.
+- A WebSocket frame that cannot be used no longer ends the connection.
+- A path from the configuration or from discovery cannot change the host. IPv6
+  addresses work without brackets.
+- Names in request paths are always sent as one segment; empty ones, `.` and
+  `..` are refused (`LoomPathSegmentError`).
+- Tokens do not appear in `repr()` and in error texts.
+
+Data:
+
+- Events and states of another central of the same daemon are ignored.
+- Unknown trigger types are dropped. A malformed diagnosis no longer hides the
+  others.
+- The file name of a backup contains only letters, digits, dots, underscores
+  and hyphens and does not start with a dot.
+- The device editor relay checks a call on the path the daemon routes on, and
+  passes on only the headers the editor needs.
+
 # Version 2026.12.20 (2026-12-31)
 
 - **Wire bindings of openccu-loom 0.130.0** (api 21.27.0, before 21.26.0). No

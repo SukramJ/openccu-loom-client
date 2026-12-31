@@ -26,6 +26,7 @@ from openccu_loom_client.config import BoxIngressConfig, LoomConfig
 from openccu_loom_client.discovery import DiscoveredDaemon, parse_txt_record
 from openccu_loom_client.exceptions import (
     BaseLoomException,
+    LoomAlarmZonesError,
     LoomAuthError,
     LoomBadRequestError,
     LoomBoxGateError,
@@ -45,14 +46,17 @@ from openccu_loom_client.exceptions import (
     LoomPairingNotLocalError,
     LoomPairingOffError,
     LoomPairingSlowDownError,
+    LoomPathSegmentError,
     LoomRateLimitedError,
     LoomServiceUnreadyError,
     LoomSupersededError,
     LoomTransportError,
     LoomUnsupportedError,
     LoomUnsupportedOperationError,
+    LoomUnusableAnswerError,
     LoomUpstreamUnavailableError,
     LoomValidationError,
+    LoomWriteOutcomeUnknownError,
 )
 from openccu_loom_client.on_behalf_of import ON_BEHALF_OF_HEADER, on_behalf_of_label
 from openccu_loom_client.operations.editor import EditorFrameStream, EditorRelayResponse, route_allowed
@@ -74,6 +78,7 @@ __all__ = [
     "DiscoveredDaemon",
     "EditorFrameStream",
     "EditorRelayResponse",
+    "LoomAlarmZonesError",
     "LoomAuthError",
     "LoomBadRequestError",
     "LoomBoxGateError",
@@ -95,6 +100,7 @@ __all__ = [
     "LoomPairingNotLocalError",
     "LoomPairingOffError",
     "LoomPairingSlowDownError",
+    "LoomPathSegmentError",
     "LoomRateLimitedError",
     "LoomServiceUnreadyError",
     "LoomStore",
@@ -102,8 +108,10 @@ __all__ = [
     "LoomTransportError",
     "LoomUnsupportedError",
     "LoomUnsupportedOperationError",
+    "LoomUnusableAnswerError",
     "LoomUpstreamUnavailableError",
     "LoomValidationError",
+    "LoomWriteOutcomeUnknownError",
     "NoAuth",
     "ON_BEHALF_OF_HEADER",
     "PairingFingerprintMismatchError",

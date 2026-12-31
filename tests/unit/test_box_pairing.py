@@ -127,6 +127,12 @@ class FakeBoxPairing:
         return derive_pairing_code(nonce=self.nonce, client_nonce=self.revealed, fingerprint=b"")
 
 
+@pytest.fixture(autouse=True)
+def _short_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Poll without the pause a real box gets; the pause itself is tested in test_pairing_connection.py."""
+    monkeypatch.setattr("openccu_loom_client.pairing._MIN_POLL_GAP_SECONDS", 0.01)
+
+
 @pytest.fixture
 async def box() -> AsyncIterator[FakeBoxPairing]:
     fake = await FakeBoxPairing().start()

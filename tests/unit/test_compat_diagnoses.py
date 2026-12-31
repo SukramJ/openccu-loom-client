@@ -80,6 +80,7 @@ async def _started(
     for target, attr in (
         (central.client_coordinator, "refresh"),
         (central._client, "wait_until_ready"),
+        (central._client, "subscribe_events"),
         (central._client, "start_events"),
         (central, "_bootstrap_model"),
         (central.query_facade, "prefetch_un_ignore_candidates"),
@@ -111,6 +112,20 @@ class TestSnapshot:
             assert len(seen) == 1
             assert seen[0].key == "home" or seen[0].central_name == central.name
             assert dict(seen[0].open) == dict(central.diagnoses)
+        finally:
+            await central.stop()
+
+    async def test_an_entry_openccu_data_does_not_accept_is_skipped(
+        self, mock_daemon: MockDaemon, monkeypatch, caplog
+    ) -> None:
+        malformed = _wire("b") | {"kind": ""}
+        central, seen = await _started(
+            mock_daemon=mock_daemon, monkeypatch=monkeypatch, snapshots=[[malformed, _wire("a")]]
+        )
+        try:
+            assert _codes(central) == {"a": "ccu-unreachable"}
+            assert len(seen) == 1
+            assert "malformed diagnosis" in caplog.text
         finally:
             await central.stop()
 

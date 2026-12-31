@@ -45,6 +45,7 @@ import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from openccu_loom_client.capabilities import Capability
@@ -59,18 +60,22 @@ from openccu_loom_client.compat.aiohomematic._upstream import (
     DataPointsCreatedEvent as AioDataPointsCreatedEvent,
     DataPointStateChangedEvent as AioDataPointStateChangedEvent,
     DeviceLink,
+    DeviceRemovedEvent as AioDeviceRemovedEvent,
     EventBus as AioEventBus,
+    FailureReason,
     InboxDeviceData,
     Interface as AioInterface,
     LinkableChannel,
     Looper,
     ServiceMessageData,
+    SystemStatusChangedEvent as AioSystemStatusChangedEvent,
     validate_paramset,
 )
 from openccu_loom_client.compat.aiohomematic.central.configurable_devices import (
     ConfigurableDevice,
     build_configurable_devices,
 )
+from openccu_loom_client.compat.aiohomematic.central.detectors import DetectorFinder
 from openccu_loom_client.compat.aiohomematic.central.device_firmware import DeviceFirmware
 from openccu_loom_client.compat.aiohomematic.central.diagnoses import DiagnosisTracker
 from openccu_loom_client.compat.aiohomematic.central.events import SystemInformationChangedEvent
@@ -104,6 +109,7 @@ from openccu_loom_client.compat.aiohomematic.model.event_group import build_even
 from openccu_loom_client.compat.aiohomematic.model.generic import make_generic_data_point
 from openccu_loom_client.compat.aiohomematic.model.hub import make_program_data_points, make_sysvar_data_point
 from openccu_loom_client.compat.aiohomematic.model.last_seen import LoomDpLastSeen
+from openccu_loom_client.compat.aiohomematic.model.outage import OutageState
 from openccu_loom_client.compat.aiohomematic.model.update import DpUpdate, make_update_data_point
 from openccu_loom_client.compat.aiohomematic.model.week_profile import (
     ClimateWeekProfileDp,
@@ -121,8 +127,10 @@ from openccu_loom_client.events import (
     DeviceRemovedEvent as LoomDeviceRemovedEvent,
     DiagnosisChangedEvent as LoomDiagnosisChangedEvent,
     HubInboxChangedEvent as LoomHubInboxChangedEvent,
+    new_connection_state_changed_event,
 )
 from openccu_loom_client.exceptions import BaseLoomException, LoomForbiddenError, LoomHttpError, LoomNotFoundError
+from openccu_loom_client.model import Program, Sysvar
 from openccu_loom_client.wire.enums import CentralState, DataPointCategory
 from openccu_loom_client.wire.rest import BackupEntry, CCUReport, CCUReportVariant, FeatureCatalog, SystemCCUEntry
 
@@ -188,6 +196,11 @@ _HUB_RECONCILE_INTERVAL: Final = 300
 # Coming back is never delayed — see _on_connection_state_changed.
 _DEGRADED_GRACE_SECONDS: Final = 15.0
 
+# How long the event stream must stay down before locks, garage doors, alarm
+# panels and smoke, water and gas detectors report not available (see
+# model/outage.py). Counted from the drop itself.
+_OUTAGE_SECONDS: Final = 300.0
+
 # Channel types owning a device's weekly program end in this suffix.
 _WEEK_PROFILE_CHANNEL_SUFFIX: Final = "WEEK_PROFILE"
 
@@ -215,6 +228,17 @@ def _feature_available(*, features: Mapping[str, Any], key: str) -> bool | None:
     if state is None:
         return None
     return bool(getattr(state, "available", False))
+
+
+# What may not stand in a backup file name: consumers join it to a directory.
+# aiohomematic's own rule (``client/backends/ccu.py``), and the character set
+# the daemon builds its names from.
+_FILE_NAME_UNSAFE_PATTERN: Final = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _plain_file_name(*, name: str) -> str:
+    """Return ``name`` without separators and other unsafe characters, and without a leading dot."""
+    return _FILE_NAME_UNSAFE_PATTERN.sub("_", name).lstrip(".")
 
 
 _CATEGORY_BY_VALUE: Final[dict[str, DataPointCategory]] = {member.value: member for member in DataPointCategory}
@@ -1328,6 +1352,13 @@ class LoomCentralAdapter:
         # Pending "report the disconnect" timer; cancelled by a reconnect
         # inside the grace window and by stop().
         self._degraded_task: asyncio.Task[None] | None = None
+        # The clock of a longer outage, and the flag it sets; the data points
+        # read that flag. Cancelled and cleared by a reconnect.
+        self._outage: Final = OutageState()
+        self._outage_task: asyncio.Task[None] | None = None
+        # Unique ids of the sysvars and programs of the last announcement, to
+        # find those the CCU deleted while the stream was down.
+        self._announced_hub_ids: frozenset[str] = frozenset()
         self._system_information = make_system_information()
         # Whether a system-information read has completed. Until it has, the
         # value above is a placeholder, and replacing it is a population, not
@@ -1343,11 +1374,11 @@ class LoomCentralAdapter:
         # Make the store build categorised Dp* / CustomDp* instances so
         # HA-side isinstance dispatch works on the live objects. Must be
         # set before bootstrap() runs.
-        client.store.set_data_point_factory(factory=make_generic_data_point)
-        client.store.set_calculated_data_point_factory(factory=make_calculated_data_point)
-        client.store.set_custom_data_point_factory(factory=make_custom_data_point)
+        client.store.set_data_point_factory(factory=self._outage.bound(factory=make_generic_data_point))
+        client.store.set_calculated_data_point_factory(factory=self._outage.bound(factory=make_calculated_data_point))
+        client.store.set_custom_data_point_factory(factory=self._outage.bound(factory=make_custom_data_point))
         client.store.set_generic_event_factory(factory=make_generic_event)
-        client.store.set_alarm_panel_factory(factory=make_alarm_panel_data_point)
+        client.store.set_alarm_panel_factory(factory=self._outage.bound(factory=make_alarm_panel_data_point))
         # Hub entities follow the same rule: one live object per entity, owned
         # by the store, so a catalogue refresh or a push reaches the instance
         # HA holds instead of a copy beside it.
@@ -1410,7 +1441,9 @@ class LoomCentralAdapter:
         self.hub_coordinator: Final = _HubCoordinator(
             client=client,
             ha_bus=self._ha_bus,
+            outage=self._outage,
         )
+        self._detectors: Final = DetectorFinder(client=client, outage=self._outage)
         self.query_facade: Final = _QueryFacade(client=client, extra_data_points=self._extra_data_points)
         self.client_coordinator: Final = _ClientCoordinator(client=client)
         self.cache_coordinator: Final = _CacheCoordinator(client=client, looper=self._looper)
@@ -1609,6 +1642,14 @@ class LoomCentralAdapter:
             # CCU arrives — which now reaches this layer too, via the hook
             # installed below.
             await self._client.wait_until_ready()
+            # The transport reports a rejected credential once, possibly while
+            # the model is still being read.
+            self._refresh_group = self._client.events.create_subscription_group(name="loom-compat-refresh")
+            self._refresh_group.subscribe(event_type=LoomAuthFailedEvent, handler=self._on_auth_failed)
+            # Subscribed first, and the events held back until start_events()
+            # below: a door that opens or an alarm that fires while the model
+            # is read is applied on top of it instead of being lost.
+            await self._client.subscribe_events()
             await self._bootstrap_model()
             await self.query_facade.prefetch_un_ignore_candidates()
             # Repeat this layer's half of the bootstrap whenever the client
@@ -1619,7 +1660,6 @@ class LoomCentralAdapter:
             await self._client.start_events()
             # Fan the daemon's typed value events into the uniform
             # DataPointStateChangedEvent the HA entities subscribe to.
-            self._refresh_group = self._client.events.create_subscription_group(name="loom-compat-refresh")
             install_refresh_bridge(
                 group=self._refresh_group,
                 store=self._client.store,
@@ -1654,7 +1694,6 @@ class LoomCentralAdapter:
             self._refresh_group.subscribe(
                 event_type=LoomConnectionStateChangedEvent, handler=self._on_connection_state_changed
             )
-            self._refresh_group.subscribe(event_type=LoomAuthFailedEvent, handler=self._on_auth_failed)
             # Diagnoses: subscribed before the first snapshot is read, so a
             # change racing it waits for the snapshot and is applied on top.
             # A reconnect re-reads the snapshot; broadcasts may have been lost.
@@ -1689,7 +1728,14 @@ class LoomCentralAdapter:
             # a missed push can't drift. Every singleton (system_update included) is
             # push-driven now; this loop is pure resilience.
             self._hub_reconcile_task = asyncio.create_task(self._hub_reconcile_loop(), name="loom-hub-reconcile")
-            self._state = CentralState.Running
+            # A credential rejected meanwhile has degraded the central; that stands.
+            if self._state is not CentralState.Degraded:
+                self._state = CentralState.Running
+            if not self._client.connected:
+                # A first connection that never succeeds is no transition, so
+                # nothing announces it: start the grace period and the outage
+                # clock here.
+                await self._on_connection_state_changed(new_connection_state_changed_event(connected=False))
         except Exception:
             # A failure partway through start() would otherwise orphan the
             # HTTP session, the WS reader + dispatch tasks, and the reconcile
@@ -1717,6 +1763,7 @@ class LoomCentralAdapter:
         await self._bootstrap_custom_data_points()
         await self._bootstrap_schedules()
         await self._bootstrap_combined_data_points()
+        await self._detectors.refresh()
 
     async def _on_store_rebootstrapped(self) -> None:
         """
@@ -1733,28 +1780,27 @@ class LoomCentralAdapter:
         The registered ones are refreshed instead: their values may have
         changed while the stream was down, and no push follows for that.
 
-        Never raises — this runs inside the client's re-bootstrap task, and a
-        failure here must not look like a failed walk.
+        A failure here counts as a failed walk: the client repeats both until
+        they succeed, because the entities stay outdated until then.
         """
         if self._state in (CentralState.Stopped, CentralState.Failed):
             return
         _LOGGER.info("central %s: store re-bootstrapped — rebuilding the compat model", self._name)
-        try:
-            # The lost replay may have held an interface's connection change.
-            self._client.store.clear_forced_availability()
-            await self._bootstrap_hub_catalogue()
-            await self.hub_coordinator.fetch_hub_singleton_data()
-            await self._bootstrap_custom_data_points()
-            await self._bootstrap_schedules()
-            await self._bootstrap_combined_data_points()
-            await self._emit_data_points_created()
-            await self._refresh_registered_data_points()
-            # A re-bootstrap follows a lost replay, so an inbox push or a
-            # diagnosis change may have been lost with it.
-            await self._held_devices.sync()
-            await self._diagnoses.sync()
-        except Exception:
-            _LOGGER.exception("central %s: rebuilding the compat model after a re-bootstrap failed", self._name)
+        # The lost replay may have held an interface's connection change.
+        self._client.store.clear_forced_availability()
+        await self._bootstrap_hub_catalogue()
+        await self.hub_coordinator.fetch_hub_singleton_data()
+        await self._bootstrap_custom_data_points()
+        await self._bootstrap_schedules()
+        await self._bootstrap_combined_data_points()
+        await self._detectors.refresh()
+        await self._announce_removed_hub_data_points()
+        await self._emit_data_points_created()
+        await self._refresh_registered_data_points()
+        # A re-bootstrap follows a lost replay, so an inbox push or a
+        # diagnosis change may have been lost with it.
+        await self._held_devices.sync()
+        await self._diagnoses.sync()
 
     async def _on_inbox_changed(self, event: LoomHubInboxChangedEvent, /) -> None:
         """Re-read the inbox and announce newly held devices (the push carries only a count)."""
@@ -1775,7 +1821,9 @@ class LoomCentralAdapter:
         is aiohomematic's word for "running, but do not trust this as live", and
         :attr:`available` deliberately still answers True for it — flipping
         every entity to unavailable on a five-second reconnect would be worse
-        than the staleness it reports.
+        than the staleness it reports. Only an outage of
+        :data:`_OUTAGE_SECONDS` makes the data points that protect a home
+        unavailable, see :meth:`_set_outage`.
 
         A disconnect is reported only after :data:`_DEGRADED_GRACE_SECONDS` of
         staying down, because most of them do not last: the transport's first
@@ -1801,9 +1849,44 @@ class LoomCentralAdapter:
             pending.cancel()
             self._degraded_task = None
         if not event.connected:
+            self._start_outage_clock()
             self._degraded_task = asyncio.create_task(self._degrade_after_grace(), name="loom-degrade-after-grace")
             return
+        if (clock := self._outage_task) is not None:
+            clock.cancel()
+            self._outage_task = None
+        await self._set_outage(active=False)
         await self._apply_connection_state(connected=True)
+
+    def _start_outage_clock(self) -> None:
+        """Count the outage from now, unless it is being counted already."""
+        if self._outage_task is None:
+            self._outage_task = asyncio.create_task(self._outage_after_limit(), name="loom-outage-clock")
+
+    async def _outage_after_limit(self) -> None:
+        """Report the outage once it has lasted; a reconnect before that cancels this task."""
+        await asyncio.sleep(_OUTAGE_SECONDS)
+        if self._state in (CentralState.Stopped, CentralState.Failed):
+            return
+        _LOGGER.warning(
+            "central %s: the daemon has been unreachable for %.0f minutes — locks, garage doors, alarm panels "
+            "and smoke, water and gas detectors are not available until it is back",
+            self._name,
+            _OUTAGE_SECONDS / 60,
+        )
+        await self._set_outage(active=True)
+
+    async def _set_outage(self, *, active: bool) -> None:
+        """Move the outage flag and have the entities it concerns re-read their availability."""
+        if active is self._outage.active:
+            return
+        self._outage.active = active
+        now = datetime.now(tz=UTC)
+        for data_point in self._stateful_data_points():
+            if getattr(data_point, "_is_safety_relevant", False):
+                await self._ha_bus.publish(
+                    event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
+                )
 
     async def _degrade_after_grace(self) -> None:
         """Report the disconnect once it has outlived the grace window."""
@@ -1857,14 +1940,33 @@ class LoomCentralAdapter:
         Distinct from a connection drop in one way that matters to a consumer:
         this one does not resolve on its own. The reconnect loop has stopped,
         so nothing will restore push until the credential is replaced and the
-        stream restarted.
+        stream restarted. So it is reported without the grace window, and the
+        system status event names the cause, from which ``homematicip_local``
+        starts its re-authentication. The outage clock runs from the drop, or
+        from here if the stream was still up.
         """
         _LOGGER.error(
             "central %s: the daemon rejected this client's credential — push has stopped until it is replaced",
             self._name,
         )
-        if self._state not in (CentralState.Stopped, CentralState.Failed):
-            self._state = CentralState.Degraded
+        if self._state in (CentralState.Stopped, CentralState.Failed):
+            return
+        if (pending := self._degraded_task) is not None:
+            pending.cancel()
+            self._degraded_task = None
+        self._start_outage_clock()
+        await self._apply_connection_state(connected=False)
+        # The daemon refuses this client as a whole, so every interface behind
+        # it is cut off for that reason. Without a known interface the central
+        # itself stands in: a consumer needs one entry to see the cause.
+        interface_ids = [state.id for state in self.client_coordinator.states] or [self._name]
+        await self._ha_bus.publish(
+            event=AioSystemStatusChangedEvent(
+                timestamp=datetime.now(tz=UTC),
+                central_state=AioCentralState.DEGRADED,
+                degraded_interfaces=dict.fromkeys(interface_ids, FailureReason.AUTH),
+            )
+        )
 
     async def _on_possible_latch_change(self, event: Any, /) -> None:
         """
@@ -1968,6 +2070,8 @@ class LoomCentralAdapter:
                 await self.hub_coordinator.fetch_hub_singleton_data(scheduled=True)
             except Exception:
                 _LOGGER.debug("hub singleton reconcile failed", exc_info=True)
+            # Follows a detector paired, or classified by the operator, since.
+            await self._detectors.refresh()
 
     def _stateful_data_points(self) -> tuple[Any, ...]:
         """
@@ -2003,8 +2107,22 @@ class LoomCentralAdapter:
                     event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
                 )
 
+    def _hub_ids(self) -> frozenset[str]:
+        """Return the unique ids of the system variables and programs in the store."""
+        return frozenset(
+            str(data_point.unique_id)  # type: ignore[union-attr]
+            for data_point in self.hub_coordinator.get_hub_data_points()
+            if isinstance(data_point, Sysvar | Program)
+        )
+
+    async def _announce_removed_hub_data_points(self) -> None:
+        """Have Home Assistant drop the entities of deleted system variables and programs."""
+        for unique_id in sorted(self._announced_hub_ids - self._hub_ids()):
+            await self._ha_bus.publish(event=AioDeviceRemovedEvent(timestamp=datetime.now(tz=UTC), unique_id=unique_id))
+
     async def _emit_data_points_created(self) -> None:
         """Publish a real ``DataPointsCreatedEvent`` grouped by aiohomematic category."""
+        self._announced_hub_ids = self._hub_ids()
         grouped: dict[AioDataPointCategory, list[Any]] = {}
         event_groups = self.query_facade.get_event_groups(registered=False)
         # Identity map so only panels that actually survive the category gate
@@ -2357,6 +2475,9 @@ class LoomCentralAdapter:
         if (pending := self._degraded_task) is not None and not pending.done():
             pending.cancel()
         self._degraded_task = None
+        if self._outage_task is not None:
+            self._outage_task.cancel()
+            self._outage_task = None
         self._client.set_rebootstrap_hook(None)
         await self._held_devices.aclose()
         await self._client.close()
@@ -2453,10 +2574,13 @@ class LoomCentralAdapter:
         The local construction stays as the fallback for an older daemon, and
         for an archive the daemon could not name because the CCU had not
         reported its system information yet.
+
+        Either way the name is one plain file name: consumers join it to a
+        directory. The names the daemon and a CCU use pass unchanged.
         """
-        if entry is not None and entry.filename:
-            return entry.filename
-        return self._backup_filename()
+        if entry is not None and entry.filename and (name := _plain_file_name(name=entry.filename)):
+            return name
+        return _plain_file_name(name=self._backup_filename())
 
     def _backup_filename(self) -> str:
         """Backup filename, mirroring the reference's ``hostname-version-timestamp.sbk``."""

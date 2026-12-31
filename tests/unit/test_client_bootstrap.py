@@ -1035,15 +1035,23 @@ class TestRebootstrapHook:
             # Order matters: the hook builds on what the walk just put there.
             assert order == ["walk", "hook"]
 
-    async def test_hook_failure_does_not_break_the_walk(self, mock_daemon: MockDaemon) -> None:
+    async def test_a_failed_hook_is_repeated_with_the_walk(
+        self, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("openccu_loom_client.client._REBOOTSTRAP_RETRY_SECONDS", (0.0,))
         _wire_endpoints(mock_daemon)
         async with LoomClient(config=mock_daemon.config) as client:
+            calls = 0
 
             async def hook() -> None:
-                raise RuntimeError("consumer bug")
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("the layer above could not rebuild")
 
             client.set_rebootstrap_hook(hook)
-            await client._run_rebootstrap()  # must not raise
+            await asyncio.wait_for(client._run_rebootstrap(), timeout=2.0)  # must not raise
+            assert calls == 2
             assert client._last_rebootstrap_finished is not None
 
     async def test_hook_can_be_cleared(self, mock_daemon: MockDaemon) -> None:

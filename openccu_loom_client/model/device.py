@@ -431,7 +431,7 @@ class Device:
             if transport is None:
                 msg = "LoomStore has no transport bound — cannot build a device client"
                 raise RuntimeError(msg)
-            self._client = DeviceClient(transport=transport, device_address=self.address)
+            self._client = DeviceClient(transport=transport, device_address=self.address, store=self._store)
         return self._client
 
     def set_forced_availability(self, *, forced_availability: str) -> None:

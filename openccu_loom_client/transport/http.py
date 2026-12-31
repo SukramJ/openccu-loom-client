@@ -52,10 +52,12 @@ from openccu_loom_client.exceptions import (
     LoomIncompatibleVersionError,
     LoomServiceUnreadyError,
     LoomTransportError,
+    LoomUnusableAnswerError,
     LoomUpstreamUnavailableError,
     http_error_from_problem,
     parse_problem,
 )
+from openccu_loom_client.transport.body import MAX_JSON_BYTES, decode_json, decode_json_or_none, read_answer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -84,12 +86,10 @@ _RETRYABLE_EXCEPTIONS: Final = (
 # not the sum of per-attempt timeouts.
 _DEFAULT_BACKOFF_SEQUENCE: Final = (0.5, 2.0)
 
-# Hard ceiling on a binary download (backup / capture archives). Without a
-# cap, ``request_bytes`` buffers the whole body into memory, so a hostile or
-# compromised daemon could stream an unbounded body (each chunk arriving within
-# the per-chunk ``sock_read`` window, so the socket never times out) and drive
-# the host to OOM. 512 MiB is far above any real CCU backup while still bounding
-# the blast radius; callers may override per request via ``max_bytes``.
+# Hard ceiling on a binary download (backup / capture archives), which has no
+# overall timeout and is held in memory as a whole. 512 MiB is far above any
+# real CCU backup and is what the daemon itself takes as an upload; callers may
+# override per request via ``max_bytes``.
 _DEFAULT_MAX_DOWNLOAD_BYTES: Final = 512 * 1024 * 1024
 
 # Content type the daemon expects for an uploaded CCU backup archive. The
@@ -507,6 +507,8 @@ class HttpTransport:
         Successful 2xx responses are returned as the decoded JSON body
         (``None`` for 204). Errors raise the most specific subclass of
         :class:`LoomHttpError` derived from the ``problem+json`` ``type``.
+        An answer larger than 256 MiB, or JSON this client cannot carry on,
+        raises :class:`LoomUnusableAnswerError` and is not asked for again.
 
         Retry: enabled by default for idempotent verbs, disabled for
         POST/PATCH. Override via ``allow_retry``.
@@ -518,7 +520,7 @@ class HttpTransport:
             msg = "HttpTransport not connected — call connect() first"
             raise LoomTransportError(msg)
 
-        url = self._config.http_base_url + path
+        url = self._config.http_base_url + self._checked_path(path=path)
         params = self._bound_params(path=path, params=params)
         merged_headers = self._build_headers(extra=headers)
         budget = self._config.request_timeout_seconds if total_timeout_seconds is None else total_timeout_seconds
@@ -548,9 +550,10 @@ class HttpTransport:
                     headers=merged_headers,
                     client_timeout=aiohttp.ClientTimeout(total=remaining),
                 )
-            except LoomBoxGateError:
+            except LoomBoxGateError, LoomUnusableAnswerError:
                 # The gate refused the box token itself; that never clears on
                 # its own, so a backoff retry would only repeat the refusal.
+                # Neither does an answer that is too large or unreadable.
                 raise
             except _RETRYABLE_EXCEPTIONS as exc:
                 last_exc = exc
@@ -600,7 +603,9 @@ class HttpTransport:
             msg = "HttpTransport not connected — call connect() first"
             raise LoomTransportError(msg)
 
-        url = yarl.URL(self._config.http_base_url + quote(path, safe=_RAW_PATH_SAFE), encoded=True)
+        url = yarl.URL(
+            self._config.http_base_url + quote(self._checked_path(path=path), safe=_RAW_PATH_SAFE), encoded=True
+        )
         params = self._bound_params(path=path, params=params)
         merged_headers = self._build_headers(extra=headers)
         retry = allow_retry if allow_retry is not None else method.upper() in _RETRY_SAFE_METHODS
@@ -626,7 +631,7 @@ class HttpTransport:
                     headers=merged_headers,
                     client_timeout=aiohttp.ClientTimeout(total=remaining),
                 )
-            except LoomBoxGateError:
+            except LoomBoxGateError, LoomUnusableAnswerError:
                 raise
             except LoomTransportError as exc:
                 last_exc, last_answer = exc, None
@@ -668,7 +673,7 @@ class HttpTransport:
                 allow_redirects=False,
             ) as resp:
                 self._raise_on_gate_bounce(status=resp.status, content_type=resp.headers.get("Content-Type", ""))
-                raw = await resp.read()
+                raw = await read_answer(resp=resp, url=str(url), max_bytes=MAX_JSON_BYTES)
                 return resp.status, self._decode_body(raw)
         except aiohttp.ClientError as exc:
             msg = f"transport error talking to {url}: {exc}"
@@ -691,7 +696,7 @@ class HttpTransport:
         if not self.is_connected:
             msg = "HttpTransport not connected — call connect() first"
             raise LoomTransportError(msg)
-        url = self._config.create_central_url() + path
+        url = self._config.create_central_url() + self._checked_path(path=path)
         headers: dict[str, str] = {"User-Agent": self._config.user_agent, **self._config.extra_headers}
         if self._config.box_ingress is not None:
             self._config.box_ingress.apply_to_headers(headers=headers)
@@ -735,12 +740,12 @@ class HttpTransport:
         The body is read with a ``max_bytes`` ceiling (default
         :data:`_DEFAULT_MAX_DOWNLOAD_BYTES`) so a daemon streaming an
         unbounded body cannot exhaust host memory; crossing it raises
-        :class:`LoomTransportError`. Pass ``max_bytes=None`` to opt out.
+        :class:`LoomUnusableAnswerError`. Pass ``max_bytes=None`` to opt out.
         """
         if self._session is None or self._session.closed:
             msg = "HttpTransport not connected — call connect() first"
             raise LoomTransportError(msg)
-        url = self._config.http_base_url + path
+        url = self._config.http_base_url + self._checked_path(path=path)
         params = self._bound_params(path=path, params=params)
         merged = self._build_headers(extra=headers)
         merged.setdefault("Accept", "application/octet-stream")
@@ -778,11 +783,11 @@ class HttpTransport:
                 allow_redirects=False,
             ) as resp:
                 self._raise_on_gate_bounce(status=resp.status, content_type=resp.headers.get("Content-Type", ""))
-                raw = await self._read_capped(resp=resp, url=url, max_bytes=max_bytes)
+                raw = await read_answer(resp=resp, url=url, max_bytes=max_bytes)
                 if HTTPStatus.OK <= resp.status < HTTPStatus.MULTIPLE_CHOICES:
                     return raw
-                payload = self._decode_json(raw) if raw else None
-                problem = parse_problem(payload=payload) if payload is not None else None
+                payload = decode_json_or_none(raw=raw)
+                problem = parse_problem(payload=payload)
                 raise http_error_from_problem(
                     status=resp.status,
                     problem=problem,
@@ -835,7 +840,7 @@ class HttpTransport:
         if self._session is None or self._session.closed:
             msg = "HttpTransport not connected — call connect() first"
             raise LoomTransportError(msg)
-        url = self._config.http_base_url + path
+        url = self._config.http_base_url + self._checked_path(path=path)
         params = self._bound_params(path=path, params=params)
         merged = self._build_headers(extra=headers)
         timeout = aiohttp.ClientTimeout(
@@ -880,11 +885,11 @@ class HttpTransport:
                 self._raise_on_gate_bounce(status=resp.status, content_type=resp.headers.get("Content-Type", ""))
                 if resp.status == HTTPStatus.NO_CONTENT:
                     return None
-                raw = await resp.read()
+                raw = await read_answer(resp=resp, url=url, max_bytes=MAX_JSON_BYTES)
                 if HTTPStatus.OK <= resp.status < HTTPStatus.MULTIPLE_CHOICES:
-                    return self._decode_json(raw) if raw else None
-                payload = self._decode_json(raw) if raw else None
-                problem = parse_problem(payload=payload) if payload is not None else None
+                    return self._decode_answer(raw)
+                payload = decode_json_or_none(raw=raw)
+                problem = parse_problem(payload=payload)
                 raise http_error_from_problem(
                     status=resp.status,
                     problem=problem,
@@ -900,6 +905,14 @@ class HttpTransport:
             raise LoomTransportError(msg) from exc
 
     # ---- internals ----
+
+    @staticmethod
+    def _checked_path(*, path: str) -> str:
+        """Return ``path`` when it starts with a slash; anything else would continue the host."""
+        if not path.startswith("/"):
+            msg = f"request path does not start with a slash: {path[:100]!r}"
+            raise LoomTransportError(msg)
+        return path
 
     def _raise_on_gate_bounce(self, *, status: int, content_type: str) -> None:
         """
@@ -949,24 +962,21 @@ class HttpTransport:
                 params=params,
                 json=json_body,
                 headers=headers,
-                # The daemon REST contract defines no redirects. Refuse to
-                # follow one: aiohttp does not strip our manually-set
-                # Authorization / Cookie headers across a cross-origin hop, so
-                # a hostile/compromised daemon replying 3xx could otherwise
-                # exfiltrate the credential to an arbitrary host or steer the
-                # client at an internal endpoint (SSRF).
+                # The daemon REST contract defines no redirects, so none is
+                # followed: where a request goes is the caller's configuration
+                # and never the answer's choice.
                 allow_redirects=False,
                 **extra,
             ) as resp:
                 self._raise_on_gate_bounce(status=resp.status, content_type=resp.headers.get("Content-Type", ""))
                 if resp.status == HTTPStatus.NO_CONTENT:
                     return None
-                raw = await resp.read()
+                raw = await read_answer(resp=resp, url=url, max_bytes=MAX_JSON_BYTES)
                 if HTTPStatus.OK <= resp.status < HTTPStatus.MULTIPLE_CHOICES:
-                    return self._decode_json(raw) if raw else None
+                    return self._decode_answer(raw)
                 # Error path — try problem+json first.
-                payload = self._decode_json(raw) if raw else None
-                problem = parse_problem(payload=payload) if payload is not None else None
+                payload = decode_json_or_none(raw=raw)
+                problem = parse_problem(payload=payload)
                 raise http_error_from_problem(
                     status=resp.status,
                     problem=problem,
@@ -982,45 +992,27 @@ class HttpTransport:
             raise LoomTransportError(msg) from exc
 
     @staticmethod
-    async def _read_capped(*, resp: aiohttp.ClientResponse, url: str, max_bytes: int | None) -> bytes:
-        """
-        Read a response body into memory, aborting past ``max_bytes``.
-
-        ``resp.read()`` buffers the whole body unbounded; a hostile daemon can
-        stream indefinitely as long as each chunk beats the ``sock_read``
-        timeout. Streaming with a running byte tally lets us fail fast once the
-        ceiling is crossed instead of allocating without limit. ``max_bytes=None``
-        restores the unbounded behaviour for callers that opt out explicitly.
-        """
-        if max_bytes is None:
-            return await resp.read()
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in resp.content.iter_chunked(64 * 1024):
-            total += len(chunk)
-            if total > max_bytes:
-                msg = f"response from {url} exceeded the {max_bytes}-byte download cap — aborting"
-                raise LoomTransportError(msg)
-            chunks.append(chunk)
-        return b"".join(chunks)
-
-    @staticmethod
     def _decode_body(raw: bytes) -> Any:
         """Decode a body to JSON, to its text when it is not JSON, or to ``None`` when empty."""
         if not raw:
             return None
         text = raw.decode("utf-8", errors="replace")
         try:
-            return json.loads(text)
+            return decode_json(raw=text)
         except json.JSONDecodeError:
             return text
 
     @staticmethod
-    def _decode_json(raw: bytes) -> Any:
-        # aiohttp's resp.json() guesses the content-type; we decode
-        # the raw bytes ourselves so problem+json responses with the
-        # right Content-Type but a slightly off body still parse.
+    def _decode_answer(raw: bytes) -> Any:
+        """
+        Decode a success body; ``None`` when it is empty or not JSON.
+
+        aiohttp's ``resp.json()`` guesses the content type; decoding the raw
+        bytes keeps an answer readable whatever its label.
+        """
+        if not raw:
+            return None
         try:
-            return json.loads(raw.decode("utf-8"))
+            return decode_json(raw=raw)
         except UnicodeDecodeError, json.JSONDecodeError:
             return None
