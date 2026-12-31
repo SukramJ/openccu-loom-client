@@ -51,6 +51,7 @@ Data:
   and hyphens and does not start with a dot.
 - The device editor relay checks a call on the path the daemon routes on, and
   passes on only the headers the editor needs.
+- Raise aiohomematic to 2026.12.17 and openccu-data to 2026.12.14.
 
 # Version 2026.12.20 (2026-12-31)
 
