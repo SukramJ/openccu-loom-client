@@ -17,7 +17,9 @@ jobs:
         python-version: ["3.14", "3.14t", "3.15"]
     name: Python ${{ matrix.python-version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       # The daemon's `assets/wsapi.json` is the source the broadcast drift
       # guard compares against. Without it that test skips, which is how a
       # new daemon broadcast could land unbound without anything going red.
@@ -40,14 +42,14 @@ jobs:
           echo "Pinning the daemon contract to ${TAG}"
           echo "DAEMON_TAG=${TAG}" >> "$GITHUB_ENV"
       - name: Check out the daemon for its wire contract
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: SukramJ/openccu-loom
           ref: ${{ env.DAEMON_TAG }}
           path: openccu-loom
           persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: 'pip'

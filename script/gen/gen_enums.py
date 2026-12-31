@@ -44,6 +44,10 @@ def to_class(name: str, values: list[dict]) -> str:
     produce idiomatic Python (e.g. `BackendCCU` → `CCU` on the
     `Backend` enum).
     """
+    # Names become source text, so nothing but an identifier is written.
+    for candidate in (name, *(entry["go_name"] for entry in values)):
+        if not candidate.isidentifier():
+            raise ValueError(f"{candidate!r} in enums.json is not an identifier")
     lines = [f"class {name}(str, Enum):"]
     if not values:
         lines.append("    pass")
@@ -69,6 +73,8 @@ def to_class(name: str, values: list[dict]) -> str:
             # value as a disambiguator. This is rare (Go side
             # already enforces uniqueness within a type).
             member = f"{member}_{wire}"
+            if not member.isidentifier():
+                raise ValueError(f"{name}.{member!r} from enums.json is not an identifier")
         seen[member] = wire
         lines.append(f"    {member} = {json.dumps(wire)}")
     return "\n".join(lines) + "\n"
