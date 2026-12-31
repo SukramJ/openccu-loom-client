@@ -6,9 +6,8 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
 
-from openccu_loom_client.operations._base import _OperationsBase, ccu_write
+from openccu_loom_client.operations._base import _OperationsBase, ccu_write, path_segment
 from openccu_loom_client.wire.rest import CustomDPDetail, CustomDPSummary
 
 
@@ -24,7 +23,9 @@ class CustomDataPointsOperations(_OperationsBase):
 
     async def list_for_device(self, *, address: str) -> list[CustomDPSummary]:
         """Wire: ``GET /devices/{addr}/cdps``."""
-        return await self._request_list(method="GET", path=f"/devices/{address}/cdps", model=CustomDPSummary)
+        return await self._request_list(
+            method="GET", path=f"/devices/{path_segment(address)}/cdps", model=CustomDPSummary
+        )
 
     async def get(self, *, address: str, name: str) -> CustomDPDetail:
         """
@@ -44,7 +45,9 @@ class CustomDataPointsOperations(_OperationsBase):
         (SukramJ/openccu-loom#648), so ``CustomDPDetail`` is generated like
         everything else under ``wire/``.
         """
-        payload = await self._transport.request(method="GET", path=f"/devices/{address}/cdps/{quote(name, safe='')}")
+        payload = await self._transport.request(
+            method="GET", path=f"/devices/{path_segment(address)}/cdps/{path_segment(name)}"
+        )
         return CustomDPDetail.model_validate(payload)
 
     async def invoke(
@@ -82,7 +85,7 @@ class CustomDataPointsOperations(_OperationsBase):
         with ccu_write():
             await self._transport.request(
                 method="POST",
-                path=f"/devices/{address}/cdps/{quote(name, safe='')}/{quote(operation, safe='')}",
+                path=f"/devices/{path_segment(address)}/cdps/{path_segment(name)}/{path_segment(operation)}",
                 json_body=body,
                 allow_retry=False,
             )

@@ -27,8 +27,8 @@ program's side*), at the box root rather than under the ingress prefix:
 
 The code is derived exactly as the daemon's own pairing derives it
 (:func:`~openccu_loom_client.pairing.derive_pairing_code`), bound to the TLS
-certificate this client saw; a box answer naming a different certificate
-aborts the attempt.
+certificate this client saw; a box answer naming a certificate the connection
+was not served with aborts the attempt.
 """
 
 from __future__ import annotations
@@ -38,15 +38,21 @@ import contextlib
 from dataclasses import dataclass, field
 import hashlib
 from http import HTTPStatus
-import json
 import secrets
 from typing import Any, Final
+from urllib.parse import quote
 
 import aiohttp
 
 from openccu_loom_client import pairing
-from openccu_loom_client.config import DEFAULT_BOX_HTTP_PORT, DEFAULT_BOX_HTTPS_PORT, DEFAULT_REQUEST_TIMEOUT_SECONDS
-from openccu_loom_client.exceptions import LoomBoxPairingError, LoomTransportError
+from openccu_loom_client.config import (
+    DEFAULT_BOX_HTTP_PORT,
+    DEFAULT_BOX_HTTPS_PORT,
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    build_base_url,
+)
+from openccu_loom_client.exceptions import BaseLoomException, LoomBoxPairingError, LoomTransportError
+from openccu_loom_client.transport.body import MAX_SMALL_BYTES, decode_json_or_none, read_answer
 
 __all__ = [
     "DEFAULT_BOX_ADDON_ID",
@@ -101,11 +107,18 @@ class BoxPairingSession:
     _request_id: str
     _poll: str = field(repr=False)
     _client_nonce: bytes = field(repr=False)
-    _interval: float
+    _schedule: pairing.PollSchedule = field(repr=False)
+    # The certificate every further connection must be served with; empty when
+    # the certificate check or plain HTTP leaves nothing to hold on to.
+    _only_fingerprint: bytes = field(repr=False)
     _revealed: bool = False
 
-    def _connector(self) -> aiohttp.TCPConnector:
-        return aiohttp.TCPConnector(ssl=self._verify_tls)
+    def _connector(self) -> pairing.PeerConnector:
+        return pairing.PeerConnector(verify_tls=self._verify_tls, only=self._only_fingerprint)
+
+    @property
+    def _url(self) -> str:
+        return f"{self._base}{_PAIRING_PATH}/{quote(self._request_id, safe='')}"
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Pairing {self._poll}", "Accept": "application/json"}
@@ -114,40 +127,45 @@ class BoxPairingSession:
         """
         Poll until the box administrator decides or the request expires.
 
-        Returns the terminal :class:`BoxPairingResult`. A refusal raises
-        :class:`~openccu_loom_client.exceptions.LoomBoxPairingError`, an
-        unreachable box :class:`~openccu_loom_client.exceptions.LoomTransportError`.
+        Returns the terminal :class:`BoxPairingResult`, ``expired`` also when
+        the box keeps answering ``pending`` past the request's lifetime. A
+        refusal raises :class:`~openccu_loom_client.exceptions.LoomBoxPairingError`,
+        an unreachable box :class:`~openccu_loom_client.exceptions.LoomTransportError`.
         """
-        url = f"{self._base}{_PAIRING_PATH}/{self._request_id}"
+        url = self._url
+        loop = asyncio.get_running_loop()
         timeout = aiohttp.ClientTimeout(total=_POLL_TIMEOUT_SECONDS)
         try:
             async with aiohttp.ClientSession(connector=self._connector(), timeout=timeout) as session:
-                while True:
+                while not self._schedule.over:
                     params = {"wait": str(_LONG_POLL_SECONDS)}
                     if not self._revealed:
                         # The first poll reveals the client's half of the code;
                         # the request appears on the box only after it.
                         params["client_nonce"] = self._client_nonce.hex()
+                    asked_at = loop.time()
                     async with session.get(url, params=params, headers=self._headers(), allow_redirects=False) as resp:
                         status = resp.status
-                        payload = _decode(raw=await resp.read())
+                        raw = await read_answer(resp=resp, url=url, max_bytes=MAX_SMALL_BYTES)
+                    payload = decode_json_or_none(raw=raw)
                     if status == HTTPStatus.TOO_MANY_REQUESTS and _error_code(payload=payload) == "slow_down":
-                        await asyncio.sleep(self._interval)
+                        await self._schedule.pause(since=loop.time())
                         continue
                     if status != HTTPStatus.OK:
                         raise _refusal(status=status, payload=payload, what="pairing poll")
                     self._revealed = True
                     state = payload.get("state") if isinstance(payload, dict) else None
-                    if state == "pending":
-                        continue
-                    return _result(state=state, payload=payload)
+                    if state != "pending":
+                        return _result(state=state, payload=payload)
+                    await self._schedule.pause(since=asked_at)
         except (aiohttp.ClientError, TimeoutError) as exc:
             msg = f"box pairing poll at {self._base} failed: {type(exc).__name__}"
             raise LoomTransportError(msg) from exc
+        return BoxPairingResult(state="expired")
 
     async def withdraw(self) -> None:
         """Give the request up; the box drops it from its status page at once."""
-        url = f"{self._base}{_PAIRING_PATH}/{self._request_id}"
+        url = self._url
         timeout = aiohttp.ClientTimeout(total=DEFAULT_REQUEST_TIMEOUT_SECONDS)
         try:
             async with (
@@ -155,12 +173,12 @@ class BoxPairingSession:
                 session.delete(url, headers=self._headers(), allow_redirects=False) as resp,
             ):
                 status = resp.status
-                payload = _decode(raw=await resp.read())
+                raw = await read_answer(resp=resp, url=url, max_bytes=MAX_SMALL_BYTES)
         except (aiohttp.ClientError, TimeoutError) as exc:
             msg = f"box pairing withdrawal at {self._base} failed: {type(exc).__name__}"
             raise LoomTransportError(msg) from exc
         if status not in (HTTPStatus.NO_CONTENT, HTTPStatus.NOT_FOUND):
-            raise _refusal(status=status, payload=payload, what="pairing withdrawal")
+            raise _refusal(status=status, payload=decode_json_or_none(raw=raw), what="pairing withdrawal")
 
 
 async def start_box_pairing(
@@ -189,10 +207,13 @@ async def start_box_pairing(
     the box refuses (``code`` names why), :class:`LoomTransportError` when it
     cannot be reached, and
     :class:`~openccu_loom_client.pairing.PairingFingerprintMismatchError`
-    when the box's answer names a certificate this connection did not see.
+    when the box's answer names a certificate this connection did not see,
+    the certificate of a TLS connection could not be read, or the box names
+    none over TLS while ``verify_tls`` is off.
     """
     resolved_port = port if port is not None else (DEFAULT_BOX_HTTPS_PORT if tls else DEFAULT_BOX_HTTP_PORT)
-    base = f"{'https' if tls else 'http'}://{host}:{resolved_port}"
+    base = build_base_url(scheme="https" if tls else "http", host=host, port=resolved_port)
+    url = f"{base}{_PAIRING_PATH}"
     client_nonce = secrets.token_bytes(32)
     ask: dict[str, Any] = {
         "app": app,
@@ -206,34 +227,35 @@ async def start_box_pairing(
     if purpose:
         ask["purpose"] = purpose
     timeout = aiohttp.ClientTimeout(total=DEFAULT_REQUEST_TIMEOUT_SECONDS)
+    connector = pairing.PeerConnector(verify_tls=verify_tls)
     try:
         async with (
-            aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=verify_tls), timeout=timeout) as session,
-            session.post(
-                f"{base}{_PAIRING_PATH}", json=ask, headers={"Accept": "application/json"}, allow_redirects=False
-            ) as resp,
+            aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+            session.post(url, json=ask, headers={"Accept": "application/json"}, allow_redirects=False) as resp,
         ):
-            seen = pairing.seen_fingerprint(resp=resp)
             status = resp.status
-            payload = _decode(raw=await resp.read())
+            raw = await read_answer(resp=resp, url=url, max_bytes=MAX_SMALL_BYTES)
     except (aiohttp.ClientError, TimeoutError) as exc:
         msg = f"box pairing request at {base} failed: {type(exc).__name__}"
         raise LoomTransportError(msg) from exc
+    seen = connector.seen_fingerprint
+    payload = decode_json_or_none(raw=raw)
     if status != HTTPStatus.ACCEPTED:
         raise _refusal(status=status, payload=payload, what="pairing request")
     if not isinstance(payload, dict):
         msg = f"box pairing request at {base} answered without a request"
         raise LoomBoxPairingError(message=msg, status=status)
+    request_id, poll, nonce_hex = (_text(payload=payload, key=key) for key in ("id", "poll", "nonce"))
     try:
-        request_id = str(payload["id"])
-        poll = str(payload["poll"])
-        nonce = bytes.fromhex(str(payload["nonce"]))
-        reported = bytes.fromhex(str(payload.get("fingerprint") or ""))
+        nonce = bytes.fromhex(nonce_hex)
+        reported = bytes.fromhex(_text(payload=payload, key="fingerprint"))
         expires_in = int(payload.get("expires_in", 0))
-        interval = float(payload.get("interval", 2))
-    except (KeyError, ValueError, TypeError) as exc:
+        interval = float(payload.get("interval", 0))
+    except ValueError, TypeError, OverflowError:
+        nonce, reported, expires_in, interval = b"", b"", 0, 0.0
+    if not nonce or not request_id or not pairing.is_poll_secret(value=poll):
         msg = f"box pairing request at {base} answered a malformed request"
-        raise LoomBoxPairingError(message=msg, status=status) from exc
+        raise LoomBoxPairingError(message=msg, status=status)
     session_obj = BoxPairingSession(
         code=pairing.derive_pairing_code(nonce=nonce, client_nonce=client_nonce, fingerprint=reported),
         expires_in=expires_in,
@@ -242,25 +264,28 @@ async def start_box_pairing(
         _request_id=request_id,
         _poll=poll,
         _client_nonce=client_nonce,
-        _interval=interval,
+        _schedule=pairing.PollSchedule.start(expires_in=expires_in, interval=interval),
+        _only_fingerprint=b"" if verify_tls else seen,
     )
-    # The code binds to the certificate the box names (empty over plain HTTP).
-    # When it names one, it must be the one this connection saw — otherwise
-    # something terminated TLS in between and the code would authenticate it.
-    if reported and seen and reported != seen:
+    try:
+        # The code binds to the certificate the box names. It names its own for
+        # every request that reached it over HTTPS and none for plain HTTP, so
+        # none behind TLS means that something else served this connection's
+        # TLS and asked the box in plain. Only a certificate that passed the
+        # check may do that.
+        pairing.check_certificate(reported=reported, seen=seen, tls=tls, unnamed_allowed=verify_tls)
+    except pairing.PairingFingerprintMismatchError:
         # Best effort: the request expires on its own either way.
-        with contextlib.suppress(LoomTransportError, LoomBoxPairingError):
+        with contextlib.suppress(BaseLoomException):
             await session_obj.withdraw()
-        raise pairing.PairingFingerprintMismatchError(pairing.PAIRING_FINGERPRINT_MISMATCH)
+        raise
     return session_obj
 
 
-def _decode(*, raw: bytes) -> Any:
-    """Decode a JSON body, or return ``None`` for anything else."""
-    try:
-        return json.loads(raw.decode("utf-8")) if raw else None
-    except UnicodeDecodeError, json.JSONDecodeError:
-        return None
+def _text(*, payload: dict[str, Any], key: str) -> str:
+    """Return a text member of an answer, ``""`` when it is absent or no text."""
+    value = payload.get(key)
+    return value if isinstance(value, str) else ""
 
 
 def _error_code(*, payload: Any) -> str:
@@ -281,7 +306,8 @@ def _refusal(*, status: int, payload: Any, what: str) -> LoomBoxPairingError:
 def _result(*, state: Any, payload: Any) -> BoxPairingResult:
     """Build the terminal result from a non-pending poll answer."""
     if state not in ("approved", "rejected", "expired"):
-        msg = f"box pairing poll answered an unknown state {str(state)[:_ERROR_CODE_MAX]!r}"
+        shown = state[:_ERROR_CODE_MAX] if isinstance(state, str) else type(state).__name__
+        msg = f"box pairing poll answered an unknown state {shown!r}"
         raise LoomBoxPairingError(message=msg)
     if state != "approved":
         return BoxPairingResult(state=state)
@@ -293,6 +319,6 @@ def _result(*, state: Any, payload: Any) -> BoxPairingResult:
     return BoxPairingResult(
         state=state,
         token=token,
-        name=str(payload.get("name") or ""),
+        name=_text(payload=payload, key="name"),
         scopes=tuple(s for s in scopes if isinstance(s, str)) if isinstance(scopes, list) else (),
     )

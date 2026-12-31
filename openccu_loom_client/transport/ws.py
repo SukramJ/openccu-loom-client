@@ -35,7 +35,9 @@ from dataclasses import replace
 from http import HTTPStatus
 import json
 import logging
+import math
 import random
+from time import monotonic
 from typing import TYPE_CHECKING, Final, Self
 
 import aiohttp
@@ -44,7 +46,8 @@ from yarl import URL
 
 from openccu_loom_client.auth import BearerAuth
 from openccu_loom_client.boxgate import gate_refusal
-from openccu_loom_client.exceptions import LoomBoxGateError, LoomTransportError
+from openccu_loom_client.exceptions import LoomBoxGateError, LoomTransportError, LoomUnusableAnswerError
+from openccu_loom_client.transport.body import decode_json
 from openccu_loom_client.wire.ws import WsEnvelope
 
 if TYPE_CHECKING:
@@ -115,6 +118,10 @@ _MAX_WS_MSG_SIZE: Final = 1024 * 1024
 # amplify wire bytes into unbounded log volume and repr CPU. Truncate it.
 _MAX_FRAME_LOG_CHARS: Final = 200
 
+# At most one WARNING per kind of unusable frame in this many seconds: the peer
+# decides how many it sends.
+_FRAME_LOG_INTERVAL_SECONDS: Final = 60.0
+
 # Low-watermark that ends an overflow episode. While the queue is full the
 # producer drops events and forces exactly one resync per episode (see the
 # ``_overflowing`` latch in ``_handle_text``); the consumer clears the latch
@@ -149,6 +156,14 @@ daemon cannot announce, and without this signal a consumer keeps presenting the
 last values it received as though they were still live.
 """
 
+SubscribedHandler = Callable[[bool], Awaitable[None]]
+"""Async callback invoked when the daemon acknowledged a connection's first subscribe.
+
+From here on every matching event reaches this client. The argument says
+whether the subscribe carried a resume cursor: without one the daemon replays
+nothing, so whatever happened before the acknowledgement was not delivered.
+"""
+
 HeartbeatHandler = Callable[[float], Awaitable[None]]
 """Async callback invoked with the client↔daemon round-trip time in milliseconds.
 
@@ -176,6 +191,53 @@ and a handler that waited on its consumer would hold up the heartbeat.
 _REAUTH_ACK_TIMEOUT_SECONDS: Final = 10.0
 
 
+async def _refuse_redirect(  # kwonly: disable
+    request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+) -> aiohttp.ClientResponse:
+    """Fail an upgrade the peer answers with a redirect; ``ws_connect`` has no switch against following it."""
+    response = await handler(request)
+    if HTTPStatus.MULTIPLE_CHOICES <= response.status < HTTPStatus.BAD_REQUEST:
+        response.close()
+        raise aiohttp.WSServerHandshakeError(
+            response.request_info,
+            response.history,
+            message="redirected, not followed",
+            status=response.status,
+            headers=response.headers,
+        )
+    return response
+
+
+def _short(*, value: object) -> str:
+    """Return a length-bounded, one-line repr for a log line."""
+    try:
+        text = repr(value)
+    except RecursionError:
+        return "<nested too deeply to show>"
+    if len(text) <= _MAX_FRAME_LOG_CHARS:
+        return text
+    return f"{text[:_MAX_FRAME_LOG_CHARS]}… (+{len(text) - _MAX_FRAME_LOG_CHARS} chars)"
+
+
+class _FrameLog:
+    """Warns about unusable frames: a short line, and one per kind and minute."""
+
+    def __init__(self) -> None:
+        self._last: dict[str, float] = {}
+        self._left_out: dict[str, int] = {}
+
+    def warn(self, *, what: str, detail: object) -> None:
+        """Log ``what`` with a bounded ``detail``, unless the same ``what`` was logged a moment ago."""
+        now = monotonic()
+        if (last := self._last.get(what)) is not None and now - last < _FRAME_LOG_INTERVAL_SECONDS:
+            self._left_out[what] = self._left_out.get(what, 0) + 1
+            return
+        self._last[what] = now
+        left_out = self._left_out.pop(what, 0)
+        more = f" ({left_out} more since the last such line)" if left_out else ""
+        _LOGGER.warning("%s: %s%s", what, _short(value=detail), more)
+
+
 class WsTransport:
     """
     Stateful WebSocket transport against one openccu-loom daemon.
@@ -200,6 +262,7 @@ class WsTransport:
         on_auth_failed: AuthFailedHandler | None = None,
         on_connection_state: ConnectionStateHandler | None = None,
         on_heartbeat: HeartbeatHandler | None = None,
+        on_subscribed: SubscribedHandler | None = None,
         session: aiohttp.ClientSession | None = None,
         classify: bool = False,
         on_frame: RawFrameHandler | None = None,
@@ -254,6 +317,11 @@ class WsTransport:
         self._on_auth_failed: Final = on_auth_failed
         self._on_connection_state: Final = on_connection_state
         self._on_heartbeat: Final = on_heartbeat
+        self._on_subscribed: Final = on_subscribed
+        # Whether the acknowledgement of this connection's first subscribe is
+        # still due, and whether that subscribe carried a cursor.
+        self._ack_due = False
+        self._ack_resumed = False
         self._on_frame: Final = on_frame
         # Whether a connection was open before, so a relaying transport can
         # tell a reconnect (events may be lost) from the first connect.
@@ -282,6 +350,7 @@ class WsTransport:
         self._overflowing = False
         self._overflow_start_dropped = 0
         self._read_task: asyncio.Task[None] | None = None
+        self._frame_log: Final = _FrameLog()
         self._closing = False
         # Coordinates between the consumer (events()) and the producer
         # (read loop) so close() can cleanly unblock waiters.
@@ -551,29 +620,42 @@ class WsTransport:
         """
         Return the gate's refusal for a failed upgrade, or ``exc`` when the daemon answered.
 
-        ``ws_connect`` follows redirects and offers no switch to stop it, so a
-        redirect usually arrives as the final page's status with the hop in
-        ``history``; it is the gate's answer all the same.
+        A redirect is the gate's answer too; it arrives here as the refused
+        upgrade's status (:func:`_refuse_redirect`).
         """
         content_type = exc.headers.get("Content-Type", "") if exc.headers is not None else ""
         refusal = gate_refusal(status=exc.status, content_type=content_type, host=self._config.host)
-        if refusal is None and exc.history:
-            refusal = gate_refusal(status=exc.history[0].status, content_type="", host=self._config.host)
         return refusal if refusal is not None else exc
 
     async def _open_and_read(self, *, url: str | URL, headers: dict[str, str]) -> None:
         """Open one WS connection to ``url`` and run the read loop until it ends."""
         assert self._session is not None  # noqa: S101 — invariant: session opened in connect()
-        async with self._session.ws_connect(
-            url,
-            headers=headers,
-            # Per connection, not only on the connector: a session handed in by
-            # the caller (Home Assistant's shared one) verifies certificates
-            # whatever ``verify_tls`` says.
-            ssl=self._config.verify_tls,
-            heartbeat=None,  # daemon drives heartbeat; aiohttp default would double-ping
-            max_msg_size=_MAX_WS_MSG_SIZE,  # cap per-frame size (aiohttp default 4 MiB)
-        ) as ws:
+        if self._session.closed:
+            msg = "the session is closed"
+            raise LoomTransportError(msg)
+        async with (
+            # The same connector and cookies under a session of our own, because
+            # a middleware for one upgrade can only be set on a session, and
+            # this one may be the caller's.
+            aiohttp.ClientSession(
+                connector=self._session.connector,
+                connector_owner=False,
+                cookie_jar=self._session.cookie_jar,
+                headers=self._session.headers,
+                trust_env=self._session.trust_env,
+                middlewares=(_refuse_redirect,),
+            ) as session,
+            session.ws_connect(
+                url,
+                headers=headers,
+                # Per connection, not only on the connector: a session handed in by
+                # the caller (Home Assistant's shared one) verifies certificates
+                # whatever ``verify_tls`` says.
+                ssl=self._config.verify_tls,
+                heartbeat=None,  # daemon drives heartbeat; aiohttp default would double-ping
+                max_msg_size=_MAX_WS_MSG_SIZE,  # cap per-frame size (aiohttp default 4 MiB)
+            ) as ws,
+        ):
             self._ws = ws
             await self._send_initial_subscribe()
             if self._on_frame is not None:
@@ -591,6 +673,8 @@ class WsTransport:
                 await self._report_connection_state(connected=False)
 
     async def _send_initial_subscribe(self) -> None:
+        self._ack_due = True
+        self._ack_resumed = self._last_seq is not None
         if not self._subscriptions:
             return
         frame: dict[str, object] = {
@@ -629,6 +713,11 @@ class WsTransport:
             elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
                 return
             elif msg.type == aiohttp.WSMsgType.ERROR:
+                if ws.close_code == aiohttp.WSCloseCode.MESSAGE_TOO_BIG:
+                    # The frame ended the connection, and a replay from the
+                    # cursor would begin with it again.
+                    self._last_seq = None
+                    await self._trigger_resync(oldest_seq=-1)
                 msg_text = f"WS error frame: {ws.exception()}"
                 raise LoomTransportError(msg_text)
             # PING/PONG are handled by aiohttp's internals; the daemon's
@@ -637,12 +726,15 @@ class WsTransport:
 
     async def _handle_text(self, *, raw: str) -> None:
         try:
-            frame = json.loads(raw)
+            frame = decode_json(raw=raw)
         except json.JSONDecodeError:
-            _LOGGER.warning("ignoring non-JSON WS frame: %r", raw[:120])
+            self._frame_log.warn(what="ignoring non-JSON WS frame", detail=raw)
+            return
+        except LoomUnusableAnswerError:
+            self._frame_log.warn(what="ignoring WS frame with unusable JSON", detail=raw)
             return
         if not isinstance(frame, dict):
-            _LOGGER.warning("ignoring non-object WS frame: %r", raw[:120])
+            self._frame_log.warn(what="ignoring non-object WS frame", detail=raw)
             return
 
         # Control frames carry "op"; broadcast envelopes carry "type" + "topic".
@@ -662,7 +754,7 @@ class WsTransport:
             self._deliver_frame(frame=frame)
             return
 
-        envelope = self._parse_envelope(frame)
+        envelope = self._parse_envelope(frame, log=self._frame_log)
         if envelope is None:
             return
         # Monotonic by daemon contract — keep the highest we've seen.
@@ -719,16 +811,16 @@ class WsTransport:
             # `rtt_ms` on this ping is the round trip of the PREVIOUS heartbeat,
             # measured by the daemon against its own clock — so it needs no
             # agreement between the two clocks, and we need no timer of our own.
-            if (rtt := frame.get("rtt_ms")) is not None and isinstance(rtt, int | float):
-                self._last_rtt_ms = float(rtt)
+            if (rtt := self._milliseconds(value=frame.get("rtt_ms"))) is not None:
+                self._last_rtt_ms = rtt
                 if self._on_heartbeat is not None:
                     with contextlib.suppress(Exception):
-                        await self._on_heartbeat(float(rtt))
+                        await self._on_heartbeat(rtt)
             # Echo the token back, when the daemon sent one. A bare pong is a
             # valid heartbeat and the contract says so — it just cannot be
             # timed, which is why the daemon never had an rtt to report before.
             pong: dict[str, object] = {"op": "pong"}
-            if (echo := frame.get("echo")) is not None:
+            if isinstance(echo := frame.get("echo"), str):
                 pong["echo"] = echo
             await self._send(frame=pong)
         elif op == "hello":
@@ -738,12 +830,11 @@ class WsTransport:
         elif op == "replay_done":
             seq = frame.get("seq")
             self._adopt_epoch(frame=frame)
-            _LOGGER.debug("replay_done at seq=%s", seq)
+            _LOGGER.debug("replay_done at seq=%s", self._short_frame(seq))
         elif op == "replay_lost":
             oldest = frame.get("oldest_seq")
-            _LOGGER.warning(
-                "WS replay buffer aged events out (oldest_seq=%s) — caller must resync",
-                oldest,
+            self._frame_log.warn(
+                what="WS replay buffer aged events out — caller must resync; oldest_seq", detail=oldest
             )
             # Re-anchor the resume cursor on the seq space the daemon just
             # named. Without this the cursor only ever grows (see
@@ -778,8 +869,9 @@ class WsTransport:
             # callback only logs the value; the resync starts from a fresh
             # snapshot either way).
             await self._trigger_resync(oldest_seq=oldest if isinstance(oldest, int) else -1)
-        elif op in ("subscribe_ack", "unsubscribe_ack", "pong"):
-            _LOGGER.debug("WS control: %s %s", op, frame)
+        elif op in ("subscribed", "unsubscribed", "subscribe_ack", "unsubscribe_ack", "pong"):
+            _LOGGER.debug("WS control: %s", self._short_frame(frame))
+            await self._note_acknowledged(op=op)
         elif op == "reauth_ok":
             _LOGGER.info("WS reauth accepted")
             if self._reauth_ack is not None and not self._reauth_ack.done():
@@ -792,7 +884,16 @@ class WsTransport:
                 with contextlib.suppress(Exception):
                     await self._on_auth_failed()
         else:
-            _LOGGER.debug("unknown WS control op %r: %s", op, frame)
+            _LOGGER.debug("unknown WS control op: %s", self._short_frame(frame))
+
+    async def _note_acknowledged(self, *, op: str) -> None:
+        """Report the acknowledgement of this connection's first subscribe; later ones add topics only."""
+        if op != "subscribed" or not self._ack_due:
+            return
+        self._ack_due = False
+        if self._on_subscribed is not None:
+            with contextlib.suppress(Exception):
+                await self._on_subscribed(self._ack_resumed)
 
     def _adopt_epoch(self, *, frame: dict[str, object]) -> None:
         """Take the frame's ``epoch`` as the cursor's lifetime; a frame without one changes nothing."""
@@ -831,7 +932,18 @@ class WsTransport:
                 await self._on_replay_lost(oldest_seq)
 
     @staticmethod
-    def _parse_envelope(frame: dict[str, object]) -> WsEnvelope | None:
+    def _milliseconds(*, value: object) -> float | None:
+        """Return a round-trip time the daemon could have measured, or ``None``."""
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        return number if math.isfinite(number) else None
+
+    @staticmethod
+    def _parse_envelope(frame: dict[str, object], *, log: _FrameLog | None = None) -> WsEnvelope | None:
         # An envelope `kind` this build has never heard of no longer reaches
         # here: the generated enums tolerate an unseen value and carry it
         # through as the raw string. That replaced a coercion which rewrote
@@ -842,19 +954,18 @@ class WsTransport:
         try:
             return WsEnvelope.model_validate(frame)
         except ValidationError as exc:
-            _LOGGER.warning("dropping malformed WS envelope: %s | frame=%s", exc, WsTransport._short_frame(frame))
-            return None
+            reason = ", ".join(f"{error['loc']}: {error['type']}" for error in exc.errors(include_input=False)[:3])
         except Exception as exc:  # noqa: BLE001 — drop malformed frames, never crash the reader
-            _LOGGER.warning("dropping malformed WS envelope: %s | frame=%s", exc, WsTransport._short_frame(frame))
-            return None
+            reason = type(exc).__name__
+        (log or _FrameLog()).warn(
+            what="dropping malformed WS envelope", detail=f"{reason} | {WsTransport._short_frame(frame)}"
+        )
+        return None
 
     @staticmethod
     def _short_frame(frame: object) -> str:
         """Return a length-bounded repr of a daemon frame for safe logging."""
-        text = repr(frame)
-        if len(text) <= _MAX_FRAME_LOG_CHARS:
-            return text
-        return f"{text[:_MAX_FRAME_LOG_CHARS]}… (+{len(text) - _MAX_FRAME_LOG_CHARS} chars)"
+        return _short(value=frame)
 
     async def _send(self, *, frame: dict[str, object]) -> None:
         if self._ws is None or self._ws.closed:

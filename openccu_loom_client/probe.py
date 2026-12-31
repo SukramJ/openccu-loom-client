@@ -29,7 +29,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 from http import HTTPStatus
-import json
 from typing import Any, Final
 
 import aiohttp
@@ -41,8 +40,10 @@ from openccu_loom_client.config import (
     DEFAULT_HTTP_PORT,
     DEFAULT_HTTPS_PORT,
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    build_base_url,
 )
 from openccu_loom_client.exceptions import LoomTransportError, http_error_from_problem, parse_problem
+from openccu_loom_client.transport.body import MAX_SMALL_BYTES, decode_json_or_none, read_answer
 
 __all__ = [
     "DaemonProbe",
@@ -116,12 +117,13 @@ async def probe_daemon(
     Returns a :class:`DaemonProbe` — :attr:`ProbeOutcome.BOX_GATE` is a
     result, not an error. Raises :class:`LoomTransportError` when the daemon
     cannot be reached, or answers 200 with something that is not an ``/info``
-    object, and the mapped
+    object of at most 1 MiB, and the mapped
     :class:`~openccu_loom_client.exceptions.LoomHttpError` subclass for any
     other non-200 answer.
     """
     resolved_port = port if port is not None else (DEFAULT_HTTPS_PORT if tls else DEFAULT_HTTP_PORT)
-    url = f"{'https' if tls else 'http'}://{host}:{resolved_port}{base_path}{_INFO_PATH}"
+    base = build_base_url(scheme="https" if tls else "http", host=host, port=resolved_port, path=base_path)
+    url = f"{base}{_INFO_PATH}"
     timeout = aiohttp.ClientTimeout(total=DEFAULT_REQUEST_TIMEOUT_SECONDS)
     try:
         async with (
@@ -136,14 +138,14 @@ async def probe_daemon(
         ):
             status = resp.status
             content_type = resp.headers.get("Content-Type", "")
-            raw = await resp.read()
+            raw = await read_answer(resp=resp, url=url, max_bytes=MAX_SMALL_BYTES)
     except (aiohttp.ClientError, TimeoutError) as exc:
         msg = f"probe at {url} failed: {type(exc).__name__}: {exc}"
         raise LoomTransportError(msg) from exc
 
     if gate_refusal(status=status, content_type=content_type, host=host) is not None:
         return DaemonProbe(reached=ProbeOutcome.BOX_GATE)
-    payload = _decode(raw=raw)
+    payload = decode_json_or_none(raw=raw)
     if status != HTTPStatus.OK:
         problem = parse_problem(payload=payload)
         raise http_error_from_problem(
@@ -154,14 +156,6 @@ async def probe_daemon(
             url=url,
         )
     return _from_info(payload=payload, url=url)
-
-
-def _decode(*, raw: bytes) -> Any:
-    """Decode a JSON body, or return ``None`` for anything else."""
-    try:
-        return json.loads(raw.decode("utf-8")) if raw else None
-    except UnicodeDecodeError, json.JSONDecodeError:
-        return None
 
 
 def _from_info(*, payload: Any, url: str) -> DaemonProbe:

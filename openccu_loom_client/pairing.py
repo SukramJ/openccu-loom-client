@@ -14,8 +14,10 @@ The code is bound to the TLS certificate this client actually saw: it is
 six digits of ``SHA-256(nonce ‖ client_nonce ‖ fingerprint)``, where the
 client commits to ``client_nonce`` (as its SHA-256) before it learns the
 daemon's ``nonce`` and reveals it with the first poll. A daemon answer
-naming a different certificate than the connection served aborts the
-attempt — the code would authenticate the interceptor.
+naming a certificate the connection was not served with aborts the
+attempt — the code would authenticate the interceptor. Without a certificate
+check (``verify_tls=False``) every further request of the attempt goes only to
+the certificate the first one saw.
 
 Pairing runs BEFORE any credential exists, so it takes the transport
 knobs directly instead of a :class:`~openccu_loom_client.config.LoomConfig`
@@ -41,40 +43,67 @@ from collections.abc import Iterator
 import contextlib
 from dataclasses import dataclass, field
 import hashlib
+from http import HTTPStatus
+import logging
 import secrets
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final, Self
+from urllib.parse import quote
 
 import aiohttp
+from pydantic import BaseModel, ValidationError
 
 from openccu_loom_client.config import (
     DEFAULT_BASE_PATH,
     DEFAULT_HTTP_PORT,
     DEFAULT_HTTPS_PORT,
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    build_base_url,
 )
 from openccu_loom_client.exceptions import (
+    BaseLoomException,
     LoomPairingSlowDownError,
     LoomTransportError,
     http_error_from_problem,
     parse_problem,
 )
-from openccu_loom_client.wire.rest import PairingAnswer, PairingResult
+from openccu_loom_client.transport.body import MAX_SMALL_BYTES, decode_json_or_none, read_answer
+from openccu_loom_client.wire.rest import PairingAnswer, PairingResult as WirePairingResult
+
+if TYPE_CHECKING:
+    from aiohttp.connector import Connection
+    from aiohttp.tracing import Trace
 
 __all__ = [
     "PAIRING_FINGERPRINT_MISMATCH",
+    "PairingFingerprintMismatchError",
+    "PairingResult",
     "PairingSession",
     "derive_pairing_code",
     "start_pairing",
 ]
+
+_LOGGER: Final = logging.getLogger(__name__)
 
 # One long poll per wait() iteration; the daemon caps at 30.
 _LONG_POLL_SECONDS: Final = 25
 # Ceiling for one HTTP round trip including the long poll.
 _POLL_TIMEOUT_SECONDS: Final = 40.0
 
+# Bounds on what a peer may ask for. Daemon and box both announce a poll every
+# 2 seconds and a lifetime of 300 (``internal/pairing`` in either repository).
+_MIN_POLL_GAP_SECONDS = 1.0
+_MAX_LIFETIME_SECONDS = 900.0
+# How long past the lifetime a decision can still be read: the daemon keeps a
+# decided request for at least a minute.
+_DECISION_GRACE_SECONDS = 60.0
+
 PAIRING_FINGERPRINT_MISMATCH: Final = (
     "pairing aborted: the certificate the daemon reports differs from the one this "
     "connection saw — possible interception"
+)
+_CERTIFICATE_UNREADABLE: Final = "pairing aborted: the certificate of this TLS connection could not be read"
+_CERTIFICATE_CHANGED: Final = (
+    "pairing aborted: this connection was served with another certificate than the one the code is bound to"
 )
 
 
@@ -94,6 +123,129 @@ class PairingFingerprintMismatchError(LoomTransportError):
     """The daemon's answer names a certificate this connection did not serve."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PairingResult:
+    """The terminal answer of a pairing request."""
+
+    state: str
+    """``approved``, ``rejected`` or ``expired``."""
+
+    token: str | None = field(default=None, repr=False)
+    """The API token — set only when ``approved``, and delivered once."""
+
+    subject: str | None = None
+    """The name the daemon keeps the token under."""
+
+    role: str | None = None
+    """The role the token holds."""
+
+
+class PeerConnector(aiohttp.TCPConnector):
+    """
+    A connector that knows the certificate its connection was served with.
+
+    It is read when the connection is made: once an answer has arrived
+    completely, aiohttp has given the connection back and the response no
+    longer leads to it. With ``only``, a connection served with any other
+    certificate is closed before a request goes out on it.
+    """
+
+    def __init__(self, *, verify_tls: bool, only: bytes = b"") -> None:
+        """Set up the connector; ``only`` is the SHA-256 of the one accepted certificate."""
+        super().__init__(ssl=verify_tls)
+        self._only_fingerprint: Final = only
+        self.seen_fingerprint = b""
+        """SHA-256 of the certificate of the last connection, ``b""`` over plain HTTP or when unreadable."""
+
+    async def connect(  # kwonly: disable — aiohttp's signature
+        self,
+        req: aiohttp.ClientRequest,
+        traces: list[Trace],
+        timeout: aiohttp.ClientTimeout,  # noqa: ASYNC109 — aiohttp's signature
+    ) -> Connection:
+        """Connect and note the certificate."""
+        connection = await super().connect(req, traces, timeout)
+        self.seen_fingerprint = _certificate_fingerprint(connection=connection)
+        if self._only_fingerprint and self.seen_fingerprint != self._only_fingerprint:
+            connection.close()
+            raise PairingFingerprintMismatchError(_CERTIFICATE_CHANGED)
+        return connection
+
+
+def _certificate_fingerprint(*, connection: Connection) -> bytes:
+    """Return the SHA-256 of the certificate the peer served, or ``b""`` when there is none to read."""
+    if (transport := connection.transport) is None:
+        return b""
+    if (ssl_object := transport.get_extra_info("ssl_object")) is None:
+        return b""
+    der = ssl_object.getpeercert(binary_form=True)
+    return hashlib.sha256(der).digest() if der else b""
+
+
+def check_certificate(*, reported: bytes, seen: bytes, tls: bool, unnamed_allowed: bool) -> None:
+    """
+    Compare the certificate an answer names with the one the connection was served with.
+
+    The code is derived from the certificate the peer binds to, so it only
+    says something about this connection when both are the same. Raises
+    :class:`PairingFingerprintMismatchError` when the answer names one this
+    connection did not see — none seen included —, when a TLS connection's
+    certificate could not be read, and when a TLS peer names none although
+    ``unnamed_allowed`` is off.
+    """
+    if reported != seen and (reported or not unnamed_allowed):
+        raise PairingFingerprintMismatchError(PAIRING_FINGERPRINT_MISMATCH)
+    if tls and not seen:
+        raise PairingFingerprintMismatchError(_CERTIFICATE_UNREADABLE)
+
+
+@dataclass(slots=True, kw_only=True)
+class PollSchedule:
+    """When to poll next, and when to stop: the peer's numbers within this package's bounds."""
+
+    gap: float
+    """Least seconds from one poll to the next."""
+
+    deadline: float
+    """Loop time after which no poll is sent."""
+
+    @classmethod
+    def start(cls, *, expires_in: float, interval: float) -> Self:
+        """
+        Begin at the answer to the request.
+
+        The deadline lies past ``expires_in``, because the peer keeps a decided
+        request readable for a while and says ``expired`` itself. A lifetime
+        that is missing or not positive counts as the longest one.
+        """
+        lifetime = min(expires_in, _MAX_LIFETIME_SECONDS) if expires_in > 0 else _MAX_LIFETIME_SECONDS
+        return cls(
+            # This order, so an interval that is not a number falls back to the least gap.
+            gap=max(_MIN_POLL_GAP_SECONDS, interval),
+            deadline=asyncio.get_running_loop().time() + lifetime + _DECISION_GRACE_SECONDS,
+        )
+
+    @property
+    def over(self) -> bool:
+        """Whether the time for polling has passed."""
+        return asyncio.get_running_loop().time() >= self.deadline
+
+    async def pause(self, *, since: float) -> None:
+        """
+        Sleep until ``gap`` seconds after ``since``, but not past the deadline.
+
+        A long poll that ran its time is past the gap already and is followed
+        at once.
+        """
+        now = asyncio.get_running_loop().time()
+        await asyncio.sleep(max(0.0, min(since + self.gap, self.deadline) - now))
+
+
+def is_poll_secret(*, value: str) -> bool:
+    """Report whether a peer's poll secret can stand in a request header."""
+    return bool(value) and value.isascii() and value.isprintable()
+
+
 @dataclass(slots=True, kw_only=True)
 class PairingSession:
     """One running pairing attempt; created by :func:`start_pairing`."""
@@ -106,13 +258,21 @@ class PairingSession:
 
     _base: str
     _verify_tls: bool
-    _answer: PairingAnswer
-    _client_nonce: bytes
-    _interval: float
+    _request_id: str
+    _poll_secret: str = field(repr=False)
+    _client_nonce: bytes = field(repr=False)
+    _schedule: PollSchedule = field(repr=False)
+    # The certificate every further connection must be served with; empty when
+    # the certificate check or plain HTTP leaves nothing to hold on to.
+    _only_fingerprint: bytes = field(repr=False)
     _revealed: bool = field(default=False)
 
-    def _connector(self) -> aiohttp.TCPConnector:
-        return aiohttp.TCPConnector(ssl=self._verify_tls)
+    def _connector(self) -> PeerConnector:
+        return PeerConnector(verify_tls=self._verify_tls, only=self._only_fingerprint)
+
+    @property
+    def _url(self) -> str:
+        return f"{self._base}/pairing/{quote(self._request_id, safe='')}"
 
     async def wait(self) -> PairingResult:
         """
@@ -120,62 +280,79 @@ class PairingSession:
 
         Returns the terminal :class:`PairingResult`; ``state`` is
         ``approved`` (with ``token``, delivered exactly once),
-        ``rejected`` or ``expired``. Transport errors raise.
+        ``rejected`` or ``expired`` — the last one also when the daemon keeps
+        answering ``pending`` past the request's lifetime. Transport errors
+        raise, and so does an answer this client cannot read.
         """
-        params: dict[str, str] = {"wait": str(_LONG_POLL_SECONDS)}
-        if not self._revealed:
-            params["client_nonce"] = self._client_nonce.hex()
-        headers = {"Authorization": f"Pairing {self._answer.poll}"}
+        headers = {"Authorization": f"Pairing {self._poll_secret}"}
         timeout = aiohttp.ClientTimeout(total=_POLL_TIMEOUT_SECONDS)
         with _as_transport_error(what="pairing poll", base=self._base):
-            return await self._poll(params=params, headers=headers, client_timeout=timeout)
+            return await self._poll(headers=headers, client_timeout=timeout)
 
-    async def _poll(
-        self, *, params: dict[str, str], headers: dict[str, str], client_timeout: aiohttp.ClientTimeout
-    ) -> PairingResult:
+    async def _poll(self, *, headers: dict[str, str], client_timeout: aiohttp.ClientTimeout) -> PairingResult:
         """Run the poll loop of :meth:`wait`."""
+        loop = asyncio.get_running_loop()
         async with aiohttp.ClientSession(connector=self._connector(), timeout=client_timeout) as session:
-            while True:
-                async with session.get(
-                    f"{self._base}/pairing/{self._answer.id}", params=params, headers=headers
-                ) as resp:
-                    payload = await resp.json(content_type=None)
-                    if resp.status != 200:
-                        error = http_error_from_problem(
-                            status=resp.status,
-                            problem=parse_problem(payload=payload),
-                            raw_body=None,
-                            method="GET",
-                            url=str(resp.url),
-                        )
-                        if isinstance(error, LoomPairingSlowDownError):
-                            await asyncio.sleep(self._interval)
-                            continue
-                        raise error
+            while not self._schedule.over:
+                params = {"wait": str(_LONG_POLL_SECONDS)}
+                if not self._revealed:
+                    params["client_nonce"] = self._client_nonce.hex()
+                asked_at = loop.time()
+                async with session.get(self._url, params=params, headers=headers, allow_redirects=False) as resp:
+                    raw = await read_answer(resp=resp, url=self._url, max_bytes=MAX_SMALL_BYTES)
+                payload = decode_json_or_none(raw=raw)
+                if resp.status != HTTPStatus.OK:
+                    error = http_error_from_problem(
+                        status=resp.status,
+                        problem=parse_problem(payload=payload),
+                        raw_body=None,
+                        method="GET",
+                        url=self._url,
+                    )
+                    if isinstance(error, LoomPairingSlowDownError):
+                        await self._schedule.pause(since=loop.time())
+                        continue
+                    raise error
                 self._revealed = True
-                params.pop("client_nonce", None)
-                result = PairingResult.model_validate(payload)
+                result = _parse(model=WirePairingResult, payload=payload, what="pairing poll")
                 if result.state != "pending":
-                    return result
+                    return PairingResult(
+                        state=result.state.value, token=result.token, subject=result.subject, role=result.role
+                    )
+                await self._schedule.pause(since=asked_at)
+        return PairingResult(state="expired")
 
     async def withdraw(self) -> None:
         """Give the request up; the admin card drops it immediately."""
-        headers = {"Authorization": f"Pairing {self._answer.poll}"}
+        headers = {"Authorization": f"Pairing {self._poll_secret}"}
         timeout = aiohttp.ClientTimeout(total=DEFAULT_REQUEST_TIMEOUT_SECONDS)
         with _as_transport_error(what="pairing withdrawal", base=self._base):
             async with (
                 aiohttp.ClientSession(connector=self._connector(), timeout=timeout) as session,
-                session.delete(f"{self._base}/pairing/{self._answer.id}", headers=headers) as resp,
+                session.delete(self._url, headers=headers, allow_redirects=False) as resp,
             ):
-                if resp.status not in (204, 404):
-                    payload = await resp.json(content_type=None)
-                    raise http_error_from_problem(
-                        status=resp.status,
-                        problem=parse_problem(payload=payload),
-                        raw_body=None,
-                        method="DELETE",
-                        url=str(resp.url),
-                    )
+                raw = await read_answer(resp=resp, url=self._url, max_bytes=MAX_SMALL_BYTES)
+        if resp.status not in (HTTPStatus.NO_CONTENT, HTTPStatus.NOT_FOUND):
+            raise http_error_from_problem(
+                status=resp.status,
+                problem=parse_problem(payload=decode_json_or_none(raw=raw)),
+                raw_body=None,
+                method="DELETE",
+                url=self._url,
+            )
+
+
+def _parse[ModelT: BaseModel](*, model: type[ModelT], payload: Any, what: str) -> ModelT:
+    """
+    Validate an answer, or raise :class:`LoomTransportError` without any of it.
+
+    pydantic's own error quotes the input, which holds the poll secret or the
+    token.
+    """
+    with contextlib.suppress(ValidationError):
+        return model.model_validate(payload)
+    msg = f"{what} got an answer this client cannot read"
+    raise LoomTransportError(msg)
 
 
 @contextlib.contextmanager
@@ -193,20 +370,6 @@ def _as_transport_error(*, what: str, base: str) -> Iterator[None]:
     except (aiohttp.ClientError, TimeoutError) as exc:
         msg = f"{what} at {base} failed: {type(exc).__name__}: {exc}"
         raise LoomTransportError(msg) from exc
-
-
-def seen_fingerprint(*, resp: aiohttp.ClientResponse) -> bytes:
-    """SHA-256 of the peer certificate this response's connection saw, or b''."""
-    conn = resp.connection
-    if conn is None or conn.transport is None:
-        return b""
-    ssl_object = conn.transport.get_extra_info("ssl_object")
-    if ssl_object is None:
-        return b""
-    der = ssl_object.getpeercert(binary_form=True)
-    if not der:
-        return b""
-    return hashlib.sha256(der).digest()
 
 
 async def start_pairing(
@@ -230,12 +393,13 @@ async def start_pairing(
     ``admin``. Raises the mapped problem exception when the daemon
     refuses (:class:`~openccu_loom_client.exceptions.LoomPairingOffError`,
     :class:`~openccu_loom_client.exceptions.LoomPairingNotLocalError`,
-    rate limits), and :class:`PairingFingerprintMismatchError` when the
-    daemon's answer names a certificate this connection did not see.
+    rate limits), :class:`LoomTransportError` when it cannot be reached or
+    its answer cannot be read, and :class:`PairingFingerprintMismatchError`
+    when the daemon's answer names a certificate this connection did not see
+    or the certificate of a TLS connection could not be read.
     """
     resolved_port = port if port is not None else (DEFAULT_HTTPS_PORT if tls else DEFAULT_HTTP_PORT)
-    scheme = "https" if tls else "http"
-    base = f"{scheme}://{host}:{resolved_port}{base_path}"
+    base = build_base_url(scheme="https" if tls else "http", host=host, port=resolved_port, path=base_path)
     client_nonce = secrets.token_bytes(32)
     commit = hashlib.sha256(client_nonce).hexdigest()
     ask = {
@@ -247,56 +411,63 @@ async def start_pairing(
         "purpose": purpose,
         "commit": commit,
     }
+    url = f"{base}/pairing"
     timeout = aiohttp.ClientTimeout(total=DEFAULT_REQUEST_TIMEOUT_SECONDS)
+    connector = PeerConnector(verify_tls=verify_tls)
     with _as_transport_error(what="pairing request", base=base):
         async with (
-            aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=verify_tls), timeout=timeout) as session,
-            session.post(f"{base}/pairing", json=ask) as resp,
+            aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+            session.post(url, json=ask, allow_redirects=False) as resp,
         ):
-            seen = seen_fingerprint(resp=resp)
-            payload = await resp.json(content_type=None)
-            if resp.status != 202:
-                raise http_error_from_problem(
-                    status=resp.status,
-                    problem=parse_problem(payload=payload),
-                    raw_body=None,
-                    method="POST",
-                    url=str(resp.url),
-                )
-    answer = PairingAnswer.model_validate(payload)
-    reported = bytes.fromhex(answer.fingerprint) if answer.fingerprint else b""
-    # The CODE always uses the fingerprint the daemon binds to (its own
-    # certificate, empty over plain HTTP or behind a TLS-terminating
-    # proxy) — both sides must hash the same bytes. The check below is
-    # what makes that safe: when the daemon names a certificate, it must
-    # be the one this connection saw. An empty `reported` with TLS in
-    # front means a proxy terminates it; the binding lapses like over
-    # plain HTTP, and transport trust is the proxy operator's setup.
-    if reported and seen and reported != seen:
-        # The code binds to the certificate; a daemon naming a different
-        # one than this connection served means something terminated TLS
-        # in between. Withdrawing is best-effort — the request expires on
-        # its own either way.
-        session_stub = PairingSession(
-            code="",
-            expires_in=answer.expires_in,
-            _base=base,
-            _verify_tls=verify_tls,
-            _answer=answer,
-            _client_nonce=client_nonce,
-            _interval=float(answer.interval),
+            raw = await read_answer(resp=resp, url=url, max_bytes=MAX_SMALL_BYTES)
+    seen = connector.seen_fingerprint
+    payload = decode_json_or_none(raw=raw)
+    if resp.status != HTTPStatus.ACCEPTED:
+        raise http_error_from_problem(
+            status=resp.status,
+            problem=parse_problem(payload=payload),
+            raw_body=None,
+            method="POST",
+            url=url,
         )
-        try:
-            await session_stub.withdraw()
-        finally:
-            pass
-        raise PairingFingerprintMismatchError(PAIRING_FINGERPRINT_MISMATCH)
-    return PairingSession(
-        code=derive_pairing_code(nonce=bytes.fromhex(answer.nonce), client_nonce=client_nonce, fingerprint=reported),
+    answer = _parse(model=PairingAnswer, payload=payload, what="pairing request")
+    try:
+        nonce = bytes.fromhex(answer.nonce)
+        reported = bytes.fromhex(answer.fingerprint)
+    except ValueError:
+        nonce = reported = b""
+    if not nonce or not is_poll_secret(value=answer.poll):
+        msg = "pairing request got an answer this client cannot read"
+        raise LoomTransportError(msg)
+    # The code uses the fingerprint the daemon binds to, because both sides
+    # must hash the same bytes; the check below makes it the one this
+    # connection was served with.
+    pairing_session = PairingSession(
+        code=derive_pairing_code(nonce=nonce, client_nonce=client_nonce, fingerprint=reported),
         expires_in=answer.expires_in,
         _base=base,
         _verify_tls=verify_tls,
-        _answer=answer,
+        _request_id=answer.id,
+        _poll_secret=answer.poll,
         _client_nonce=client_nonce,
-        _interval=float(answer.interval),
+        _schedule=PollSchedule.start(expires_in=answer.expires_in, interval=answer.interval),
+        _only_fingerprint=b"" if verify_tls else seen,
     )
+    try:
+        # A daemon names no certificate only when it serves plain HTTP; TLS on
+        # this side is then a reverse proxy's, a setup it documents. A daemon
+        # that does serve TLS hashes its certificate into its own code whether
+        # or not the answer still names it when it arrives here.
+        check_certificate(reported=reported, seen=seen, tls=tls, unnamed_allowed=True)
+    except PairingFingerprintMismatchError:
+        # Best effort: the request expires on its own either way.
+        with contextlib.suppress(BaseLoomException):
+            await pairing_session.withdraw()
+        raise
+    if tls and not reported and not verify_tls:
+        _LOGGER.warning(
+            "the pairing code of %s is not bound to a certificate: a proxy in front of the daemon serves TLS, "
+            "and the certificate check is off",
+            host,
+        )
+    return pairing_session

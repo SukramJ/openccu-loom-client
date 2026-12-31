@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import BackupEntry, BackupStorageInfo
 
 
@@ -49,7 +49,7 @@ class BackupOperations(_OperationsBase):
 
     async def download_backup(self, *, backup_id: str) -> bytes:
         """Stream a backup ``.sbk`` file. Wire: ``GET /backups/{id}/download``."""
-        return await self._transport.request_bytes(method="GET", path=f"/backups/{backup_id}/download")
+        return await self._transport.request_bytes(method="GET", path=f"/backups/{path_segment(backup_id)}/download")
 
     async def upload_backup(
         self,
@@ -107,7 +107,7 @@ class BackupOperations(_OperationsBase):
         for it to be gone, and it is. Retried like the other idempotent
         verbs for exactly that reason.
         """
-        await self._transport.request(method="DELETE", path=f"/backups/{backup_id}")
+        await self._transport.request(method="DELETE", path=f"/backups/{path_segment(backup_id)}")
 
     async def restore_backup(self, *, backup_id: str) -> None:
         """
@@ -116,4 +116,6 @@ class BackupOperations(_OperationsBase):
         Wire: ``POST /backups/{id}/restore``. Not retried — a restore is
         a destructive, non-idempotent CCU operation.
         """
-        await self._transport.request(method="POST", path=f"/backups/{backup_id}/restore", allow_retry=False)
+        await self._transport.request(
+            method="POST", path=f"/backups/{path_segment(backup_id)}/restore", allow_retry=False
+        )

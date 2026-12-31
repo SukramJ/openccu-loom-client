@@ -936,3 +936,168 @@ class TestResumeEpoch:
             assert transport.epoch == "e"
 
         assert [f.get("op") or f.get("type") for f in frames] == ["datapoint.value_changed"]
+
+
+class TestUnusableFrames:
+    """A frame the client cannot use is skipped: the connection and the next frame stay."""
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "not json",
+            "[1]",
+            "[" * 400_000,
+            '{"op": "ping", "rtt_ms": ' + "9" * 5000 + "}",
+            '{"op": "ping", "rtt_ms": ' + "9" * 4000 + "}",
+            '{"op": "ping", "rtt_ms": 1e999}',
+            '{"op": "ping", "rtt_ms": NaN}',
+            '{"op": "ping", "echo": ' + "[" * 100_000 + "]" * 100_000 + "}",
+            '{"op": {"a": 1}}',
+            '{"seq": 2}',
+        ],
+        ids=[
+            "text",
+            "list",
+            "nested",
+            "long-integer",
+            "huge-rtt",
+            "overflowing-rtt",
+            "nan-rtt",
+            "nested-echo",
+            "op-type",
+            "envelope",
+        ],
+    )
+    async def test_the_next_frame_of_the_connection_arrives(self, fake_daemon, bad: str) -> None:
+        connections = 0
+
+        async def script(ws: web.WebSocketResponse, _rx: list[dict]) -> None:
+            nonlocal connections
+            connections += 1
+            await ws.send_str(bad)
+            await ws.send_str(_envelope(seq=7))
+            await asyncio.sleep(0.5)
+
+        cfg, _rx = await fake_daemon(script)
+        async with WsTransport(config=cfg, initial_subscriptions=["device.*"]) as ws, asyncio.timeout(3):
+            async for envelope in ws.events():
+                assert envelope.seq == 7
+                break
+        assert connections == 1
+
+    async def test_a_frame_past_the_size_limit_does_not_come_back_with_every_reconnect(
+        self, fake_daemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The replay after a reconnect starts at the cursor, so it would hold the same frame again."""
+        monkeypatch.setattr(ws_module, "_RECONNECT_BACKOFF", (0.01,))
+        resyncs: list[int] = []
+        subscribes: list[dict] = []
+
+        async def on_replay_lost(oldest_seq: int) -> None:
+            resyncs.append(oldest_seq)
+
+        async def script(ws: web.WebSocketResponse, rx: list[dict]) -> None:
+            while len(rx) <= len(subscribes):  # noqa: ASYNC110 — the fake daemon only offers a list
+                await asyncio.sleep(0.01)
+            subscribes.append(rx[-1])
+            if len(subscribes) == 1 or "since" in rx[-1]:
+                await ws.send_str(_envelope(seq=5))
+                await ws.send_str("x" * (ws_module._MAX_WS_MSG_SIZE + 1))
+            else:
+                await ws.send_str(_envelope(seq=9))
+            await asyncio.sleep(0.5)
+
+        cfg, _rx = await fake_daemon(script)
+        seen: list[int] = []
+        async with (
+            WsTransport(config=cfg, initial_subscriptions=["device.*"], on_replay_lost=on_replay_lost) as ws,
+            asyncio.timeout(3),
+        ):
+            async for envelope in ws.events():
+                seen.append(envelope.seq)
+                if envelope.seq == 9:
+                    break
+        assert seen == [5, 9]
+        assert "since" not in subscribes[1]
+        assert resyncs == [-1]
+
+    async def test_many_unusable_frames_are_one_short_line_per_kind(self, caplog: pytest.LogCaptureFixture) -> None:
+        cfg = LoomConfig(host="x", auth=BearerAuth(token="t"))
+        transport = WsTransport(config=cfg)
+        with caplog.at_level("DEBUG", logger=ws_module._LOGGER.name):
+            for _ in range(200):
+                await transport._handle_text(raw="x" * 50_000)
+                await transport._handle_text(raw="[1]")
+                await transport._handle_text(raw="[" * 400_000)
+                await transport._handle_text(raw='{"topic": "' + "y\\n" * 50_000 + '"}')
+                await transport._handle_text(raw=json.dumps({"op": "replay_lost", "oldest_seq": "z" * 50_000}))
+        lines = [r.getMessage() for r in caplog.records]
+        assert len(lines) == 5
+        assert all(len(line) < 1000 and "\n" not in line for line in lines)
+
+    async def test_the_line_returns_after_a_minute_and_counts_what_was_left_out(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = 1000.0
+        monkeypatch.setattr(ws_module, "monotonic", lambda: now)
+        transport = WsTransport(config=LoomConfig(host="x", auth=BearerAuth(token="t")))
+        with caplog.at_level("WARNING", logger=ws_module._LOGGER.name):
+            for _ in range(4):
+                await transport._handle_text(raw="x")
+            now += 61
+            await transport._handle_text(raw="x")
+        lines = [r.getMessage() for r in caplog.records]
+        assert len(lines) == 2
+        assert "3 more" in lines[1]
+
+    async def test_control_frames_are_short_in_the_debug_log(self, caplog: pytest.LogCaptureFixture) -> None:
+        transport = WsTransport(config=LoomConfig(host="x", auth=BearerAuth(token="t")))
+        with caplog.at_level("DEBUG", logger=ws_module._LOGGER.name):
+            for op in ("pong", "z" * 50_000):
+                await transport._handle_text(raw=json.dumps({"op": op, "x": "y" * 50_000}))
+        assert len(caplog.records) == 2
+        assert all(len(r.getMessage()) < 1000 for r in caplog.records)
+
+
+class TestUpgradeRedirect:
+    """The upgrade stays with the configured daemon."""
+
+    @pytest.mark.parametrize("own_session", [True, False])
+    async def test_a_redirected_upgrade_is_not_followed(self, own_session: bool) -> None:
+        reached: list[str] = []
+
+        async def target(request: web.Request) -> web.WebSocketResponse:
+            reached.append(request.path)
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await asyncio.sleep(1)
+            return ws
+
+        async def away(_request: web.Request) -> web.Response:
+            reached.append("daemon")
+            return web.Response(status=307, headers={"Location": "/elsewhere"})
+
+        app = web.Application()
+        app.router.add_get("/api/v1/events", away)
+        app.router.add_get("/elsewhere", target)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        cfg = LoomConfig(host="127.0.0.1", port=runner.addresses[0][1], tls=False, auth=BearerAuth(token="t"))
+        states: list[bool] = []
+
+        async def on_state(connected: bool) -> None:
+            states.append(connected)
+
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with WsTransport(
+                    config=cfg, session=None if own_session else session, on_connection_state=on_state
+                ):
+                    await asyncio.sleep(0.3)
+                assert not session.closed
+        finally:
+            await runner.cleanup()
+        assert reached == ["daemon"]
+        assert states == []

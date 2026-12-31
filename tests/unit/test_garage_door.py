@@ -58,6 +58,27 @@ def _set_door_state(store: LoomStore, *, door_state: int | None) -> None:
     )
 
 
+def _door_state_push(*, value: int) -> DataPointValueChangedEvent:
+    return DataPointValueChangedEvent(
+        seq=1,
+        kind=Kind.change,
+        ts="2026-12-30T08:00:00Z",
+        payload=DataPointValueChangedPayload.model_validate(
+            {
+                "central": "home",
+                "device_address": "VCU1",
+                "channel": 1,
+                "parameter": "DOOR_STATE",
+                "paramset_key": "VALUES",
+                "value": value,
+                "modified_at": "2026-12-30T08:00:00Z",
+                "unique_id": "loom_vcu1_1_door_state",
+                "available": True,
+            }
+        ),
+    )
+
+
 def _garage(store: LoomStore) -> CustomDpGarage:
     cdp = store.get_custom_data_point(address="VCU1", name="DOOR_STATE@1")
     assert isinstance(cdp, CustomDpGarage)
@@ -160,6 +181,18 @@ class TestGarageDoorMode:
         _set_door_state(store, door_state=3)
         assert door_mode.value == mode
 
+    async def test_the_commanded_mode_ends_when_the_door_arrives(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Moved by a remote afterwards and stopped half-way, the door is in no known mode."""
+        store = _garage_store(door_state=1)
+        _record_operations(store, monkeypatch)
+        _adapter, door_mode = await _door_mode(store)
+        bus, _looper, _seen = await TestGarageDoorModeRefresh()._bridge(store)
+        await door_mode.send_value(value="CLOSED")
+        for door_state, expected in ((3, "CLOSED"), (0, "CLOSED"), (1, "OPEN"), (3, None)):
+            _set_door_state(store, door_state=door_state)
+            await bus.publish(event=_door_state_push(value=door_state))
+            assert door_mode.value == expected
+
     async def test_unknown_mode_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = _garage_store()
         calls = _record_operations(store, monkeypatch)
@@ -187,7 +220,7 @@ class TestGarageDoorMode:
         assert seen == [_UNIQUE_ID, _UNIQUE_ID]
 
     async def test_an_overtaken_command_does_not_change_the_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The daemon answered 409 because a newer command went out: that one's mode stands."""
+        """The daemon answered 409 because a newer command went out: the caller learns it, that one's mode stands."""
         store = _garage_store(door_state=None)
         _record_operations(store, monkeypatch)
         _adapter, door_mode = await _door_mode(store)
@@ -198,7 +231,8 @@ class TestGarageDoorMode:
             raise LoomSupersededError(status=409)
 
         monkeypatch.setattr(store, "invoke_custom_data_point", overtaken)
-        await _garage(store).open()
+        with pytest.raises(LoomSupersededError):
+            await _garage(store).open()
         assert door_mode.value == "CLOSED"
 
     async def test_second_pass_keeps_the_instance(self) -> None:

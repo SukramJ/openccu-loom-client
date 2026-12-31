@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from openccu_loom_client.client import LoomClient
+    from openccu_loom_client.compat.aiohomematic.model.outage import OutageState
     from openccu_loom_client.events import SubscriptionGroup
     from openccu_loom_client.wire.rest import ProgramSummary, SysvarSummary
 
@@ -104,9 +105,12 @@ class _HubCoordinator:
         *,
         client: LoomClient,
         ha_bus: AioEventBus,
+        outage: OutageState | None = None,
     ) -> None:
         self._client = client
         self._ha_bus = ha_bus
+        # Handed to the security class sensors, see model/outage.py.
+        self._outage = outage
         # Per-central hub singletons, built once on the first
         # fetch_hub_singleton_data() (the interface list is needed for
         # the connectivity / install-mode pairs).
@@ -433,6 +437,7 @@ class _HubCoordinator:
         self._security_fault_report_dp.update_report(report=snapshot.last_fault)
         for state in snapshot.classes or ():
             dp = SecurityClassDp(store=store, security_class=str(state.class_))
+            dp._outage = self._outage
             dp.update_class(
                 active=bool(state.active),
                 severity=str(state.severity) if getattr(state, "severity", None) is not None else None,
@@ -446,7 +451,8 @@ class _HubCoordinator:
 
         One aggregate call replaces the old per-endpoint fan-out (inbox, metrics,
         connectivity, install-mode); alarm/service carry the count only, so their
-        bodies are refetched only when the count moved, and the firmware strings
+        bodies are read as well unless the count is and was zero — one message
+        may have replaced another without moving it — and the firmware strings
         come from ``get_system_update``. Live updates between calls ride the push
         routing (:meth:`install_push_routing`); this runs at cold-start and as the
         slow reconcile backstop. Changed singletons get their keyed HA
@@ -472,12 +478,16 @@ class _HubCoordinator:
         changed += self._apply_connectivity(entries=data.connectivity)
         changed += self._apply_install_mode(entries=data.install_mode)
         changed += await self._refresh_message_list(
-            dp=self._alarm_messages_dp, count=data.alarm_messages.value, fetch=self._client.hub.list_alarm_messages
+            dp=self._alarm_messages_dp,
+            count=data.alarm_messages.value,
+            fetch=self._client.hub.list_alarm_messages,
+            reconcile=True,
         )
         changed += await self._refresh_message_list(
             dp=self._service_messages_dp,
             count=data.service_messages.value,
             fetch=self._client.hub.list_service_messages,
+            reconcile=True,
         )
         changed += await self._fetch_system_update()
         changed += await self._fetch_addon_update()
@@ -625,6 +635,7 @@ class _HubCoordinator:
             # No Security & Safety domain on this daemon at all.
             return None
         dp = SecurityClassDp(store=self._client.store, security_class=security_class)
+        dp._outage = self._outage
         if self._entity_names:
             dp.apply_entity_names(entries=self._entity_names)
         self._security_class_dps[security_class] = dp
@@ -727,10 +738,19 @@ class _HubCoordinator:
         return self._install_mode_dps.get(token) if token is not None else None
 
     async def _refresh_message_list(
-        self, *, dp: Any, count: int, fetch: Callable[[], Awaitable[list[Any]]]
+        self, *, dp: Any, count: int, fetch: Callable[[], Awaitable[list[Any]]], reconcile: bool = False
     ) -> list[Any]:
-        """Refetch a message list only when the count moved; return it if it changed."""
-        if dp is None or count == dp.value:
+        """
+        Refetch a message list when the count moved; return it if it changed.
+
+        With ``reconcile`` an unchanged count is no reason to skip, unless it
+        is zero: the messages behind it may be others.
+        """
+
+        def is_current() -> bool:
+            return bool(count == dp.value and not (reconcile and count))
+
+        if dp is None or is_current():
             return []
         lock = self._message_list_locks.setdefault(id(dp), asyncio.Lock())
         async with lock:
@@ -739,7 +759,7 @@ class _HubCoordinator:
             # for this count. Comparing against the count this fetch was
             # issued for — not the fetched length — collapses the redundant
             # refetch and prevents an older in-flight list from clobbering it.
-            if count == dp.value:
+            if is_current():
                 return []
             try:
                 messages = await fetch()

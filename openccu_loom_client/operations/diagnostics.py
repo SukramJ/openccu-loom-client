@@ -24,9 +24,8 @@ Binary archive downloads use :meth:`HttpTransport.request_bytes`.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     AuditEntry,
     CCUReport,
@@ -116,7 +115,7 @@ class DiagnosticsOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/diagnostics/log-levels/{path}",
+            path=f"/diagnostics/log-levels/{path_segment(path)}",
             json_body={"level": level},
             allow_retry=True,
         )
@@ -127,7 +126,7 @@ class DiagnosticsOperations(_OperationsBase):
 
         Wire: ``DELETE /diagnostics/log-levels/{path}``.
         """
-        await self._transport.request(method="DELETE", path=f"/diagnostics/log-levels/{path}")
+        await self._transport.request(method="DELETE", path=f"/diagnostics/log-levels/{path_segment(path)}")
 
     # ---- log records ----
 
@@ -152,14 +151,14 @@ class DiagnosticsOperations(_OperationsBase):
 
     async def get_capture(self, *, capture_id: str) -> dict[str, Any]:
         """Capture metadata (admin). Wire: ``GET /diagnostics/capture/{id}``."""
-        payload = await self._transport.request(method="GET", path=f"/diagnostics/capture/{capture_id}")
+        payload = await self._transport.request(method="GET", path=f"/diagnostics/capture/{path_segment(capture_id)}")
         return dict(payload or {})
 
     async def stop_capture(self, *, capture_id: str) -> dict[str, Any]:
         """Stop a running capture (admin). Wire: ``POST /diagnostics/capture/{id}/stop``."""
         payload = await self._transport.request(
             method="POST",
-            path=f"/diagnostics/capture/{capture_id}/stop",
+            path=f"/diagnostics/capture/{path_segment(capture_id)}/stop",
             allow_retry=False,
         )
         return dict(payload or {})
@@ -170,7 +169,9 @@ class DiagnosticsOperations(_OperationsBase):
 
         Wire: ``GET /diagnostics/capture/{id}/download``.
         """
-        return await self._transport.request_bytes(method="GET", path=f"/diagnostics/capture/{capture_id}/download")
+        return await self._transport.request_bytes(
+            method="GET", path=f"/diagnostics/capture/{path_segment(capture_id)}/download"
+        )
 
     # ---- RPC session recorder ----
 
@@ -213,7 +214,9 @@ class DiagnosticsOperations(_OperationsBase):
 
         Wire: ``GET /diagnostics/rpc-recording/{central}/download``.
         """
-        return await self._transport.request_bytes(method="GET", path=f"/diagnostics/rpc-recording/{central}/download")
+        return await self._transport.request_bytes(
+            method="GET", path=f"/diagnostics/rpc-recording/{path_segment(central)}/download"
+        )
 
     # ---- incidents / metrics ----
 
@@ -328,7 +331,7 @@ class DiagnosticsOperations(_OperationsBase):
         """
         payload = await self._transport.request(
             method="GET",
-            path=f"/diagnostic-reports/{quote(report_id, safe='')}",
+            path=f"/diagnostic-reports/{path_segment(report_id)}",
             params={"variant": variant.value, "format": CCUReportFormat.json.value},
         )
         return CCUReport.model_validate(payload)
@@ -346,7 +349,7 @@ class DiagnosticsOperations(_OperationsBase):
         """
         body = await self._transport.request_bytes(
             method="GET",
-            path=f"/diagnostic-reports/{quote(report_id, safe='')}",
+            path=f"/diagnostic-reports/{path_segment(report_id)}",
             params={"variant": variant.value, "format": CCUReportFormat.markdown.value},
         )
         return body.decode("utf-8")
@@ -380,7 +383,9 @@ class DiagnosticsOperations(_OperationsBase):
 
         Wire: ``POST /devices/{addr}/values-cache/reset``.
         """
-        await self._transport.request(method="POST", path=f"/devices/{address}/values-cache/reset", allow_retry=False)
+        await self._transport.request(
+            method="POST", path=f"/devices/{path_segment(address)}/values-cache/reset", allow_retry=False
+        )
 
     # ---- MQTT ----
 
@@ -434,7 +439,7 @@ class DiagnosticsOperations(_OperationsBase):
         if offset is not None:
             params["offset"] = offset
         return await self._request_list(
-            method="GET", path=f"/devices/{address}/audit", model=AuditEntry, params=params or None
+            method="GET", path=f"/devices/{path_segment(address)}/audit", model=AuditEntry, params=params or None
         )
 
 

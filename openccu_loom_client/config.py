@@ -6,9 +6,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from ipaddress import IPv6Address
+import re
+from typing import TYPE_CHECKING, Final
+from urllib.parse import unquote
+
+import yarl
 
 from openccu_loom_client.auth import NoAuth
+from openccu_loom_client.exceptions import LoomTransportError
 
 if TYPE_CHECKING:
     from openccu_loom_client.auth import AuthMethod
@@ -49,6 +55,61 @@ DEFAULT_BOX_INGRESS_PATH_PREFIX = "/addons/loom"
 # Ports the box's web server listens on; TLS terminates at the box.
 DEFAULT_BOX_HTTPS_PORT = 443
 DEFAULT_BOX_HTTP_PORT = 80
+
+# Characters that end the host or the path of a URL, or split a host.
+_NOT_IN_HOST: Final = re.compile(r"[/@?#\\%\[\]:\s\x00-\x1f\x7f]")
+_NOT_IN_PATH: Final = re.compile(r"[@?#\\\s\x00-\x1f\x7f]")
+
+
+def is_base_path(*, path: str) -> bool:
+    """
+    Report whether ``path`` is a plain absolute path to mount an API under.
+
+    ``""`` and ``/addons/loom/api/v1`` are; a path without its leading slash,
+    with a query, a fragment, an ``@`` or a dot segment is not.
+    """
+    if not path:
+        return True
+    if not path.startswith("/") or path.startswith("//") or _NOT_IN_PATH.search(path):
+        return False
+    return not any(unquote(segment) in (".", "..") for segment in path.split("/"))
+
+
+def build_base_url(*, scheme: str, host: str, port: int | None, path: str = "") -> str:
+    """
+    Return ``scheme://host:port`` plus ``path``, and nothing else.
+
+    ``host`` is a name or an address, an IPv6 address with or without its
+    brackets. Raises :class:`LoomTransportError` when ``host`` or ``path``
+    holds more than that, so neither can send a request somewhere else.
+    """
+    if not is_base_path(path=path):
+        msg = f"not a plain absolute path: {path[:100]!r}"
+        raise LoomTransportError(msg)
+    url = f"{scheme}://{_url_host(host=host)}:{port}{path}"
+    try:
+        yarl.URL(url)
+    except ValueError as exc:
+        msg = f"not an address to connect to: {host[:100]!r} port {port!r}"
+        raise LoomTransportError(msg) from exc
+    return url
+
+
+def _url_host(*, host: str) -> str:
+    """Return ``host`` as it stands in a URL, an IPv6 address in brackets."""
+    address = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    if ":" in address:
+        try:
+            IPv6Address(address)
+        except ValueError:
+            pass
+        else:
+            if not _NOT_IN_PATH.search(address) and "/" not in address and "]" not in address:
+                return f"[{address}]"
+    elif host and not _NOT_IN_HOST.search(host):
+        return host
+    msg = f"not a host name or address: {host[:100]!r}"
+    raise LoomTransportError(msg)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -164,24 +225,21 @@ class LoomConfig:
         In box-ingress mode the box port and the ingress path prefix take the
         place of the daemon port.
         """
-        scheme = "https" if self.tls else "http"
-        return f"{scheme}://{self._authority}{self._ingress_prefix}{self.base_path}"
+        return self._url(scheme="https" if self.tls else "http", path=self.base_path)
 
     @property
     def ws_url(self) -> str:
         """WebSocket URL for the /events endpoint (through the box in ingress mode)."""
-        scheme = "wss" if self.tls else "ws"
-        return f"{scheme}://{self._authority}{self._ingress_prefix}{self.base_path}/events"
+        return self._url(scheme="wss" if self.tls else "ws", path=f"{self.base_path}/events")
 
-    @property
-    def _authority(self) -> str:
-        """Return ``host:port`` of the listener requests go to."""
-        if self.box_ingress is None:
-            return f"{self.host}:{self.port}"
-        box_port = self.box_ingress.port
-        if box_port is None:
-            box_port = DEFAULT_BOX_HTTPS_PORT if self.tls else DEFAULT_BOX_HTTP_PORT
-        return f"{self.host}:{box_port}"
+    def _url(self, *, scheme: str, path: str) -> str:
+        """Return the URL of ``path`` on the listener requests go to, behind the ingress prefix if there is one."""
+        port = self.port
+        if self.box_ingress is not None:
+            port = self.box_ingress.port
+            if port is None:
+                port = DEFAULT_BOX_HTTPS_PORT if self.tls else DEFAULT_BOX_HTTP_PORT
+        return build_base_url(scheme=scheme, host=self.host, port=port, path=f"{self._ingress_prefix}{path}")
 
     @property
     def _ingress_prefix(self) -> str:
@@ -207,5 +265,4 @@ class LoomConfig:
         fetches only work when the consumer attaches the box token itself
         (:meth:`BoxIngressConfig.apply_to_headers`).
         """
-        scheme = "https" if self.tls else "http"
-        return f"{scheme}://{self._authority}{self._ingress_prefix}"
+        return self._url(scheme="https" if self.tls else "http", path="")

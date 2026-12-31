@@ -82,6 +82,10 @@ from openccu_loom_client.wire.ws import (
 
 _LOGGER: Final = logging.getLogger(__name__)
 
+# How much of a payload's validation error goes into the log. The full text
+# names every bad field with its value, so its length is the sender's choice.
+_MAX_VALIDATION_ERROR_LOG_CHARS: Final = 500
+
 
 def data_point_event_key(*, serial_suffix: str, device_address: str, channel: int | str, parameter: str) -> str:
     """
@@ -1134,7 +1138,7 @@ def event_from_envelope(*, envelope: WsEnvelope) -> LoomEvent:
             "payload validation failed for %s (seq=%s): %s — emitting UnknownLoomEvent",
             envelope.type,
             envelope.seq,
-            exc,
+            str(exc)[:_MAX_VALIDATION_ERROR_LOG_CHARS],
         )
         return UnknownLoomEvent(raw_payload=envelope.payload, **common_kwargs)
     return event_cls(payload=payload, **common_kwargs)

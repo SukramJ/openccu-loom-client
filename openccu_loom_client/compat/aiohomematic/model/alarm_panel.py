@@ -67,9 +67,14 @@ class LoomDpAlarmControlPanel(_HubEntitySurface, _HubProtocolSurface, AlarmPanel
         return None
 
     @property
+    def _is_safety_relevant(self) -> bool:
+        """Return ``True``: nobody can confirm an armed state while the daemon is unreachable."""
+        return True
+
+    @property
     def available(self) -> bool:
-        """The alarm-health verdict (wins over the hub tail's always-True)."""
-        return self._summary.available
+        """The alarm-health verdict, unless the daemon has been unreachable for too long."""
+        return self._summary.available and not self._is_cut_off
 
     @property
     def value(self) -> str:

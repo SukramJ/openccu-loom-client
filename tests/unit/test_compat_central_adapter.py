@@ -15,15 +15,21 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from datetime import UTC, datetime
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from aiohomematic.central.events import EventBus as AioEventBus
 from aiohomematic.const import ForcedDeviceAvailability
 import pytest
 
 from openccu_loom_client import BasicAuth, BearerAuth, BoxIngressConfig, LoomConfig, NoAuth
-from openccu_loom_client.compat.aiohomematic._upstream import BackupData, ParamsetKey
+from openccu_loom_client.compat.aiohomematic._upstream import (
+    BackupData,
+    DeviceRemovedEvent as AioDeviceRemovedEvent,
+    ParamsetKey,
+)
 from openccu_loom_client.compat.aiohomematic.central import CentralConfig, check_config
 import openccu_loom_client.compat.aiohomematic.central.adapter as adapter_module
 from openccu_loom_client.compat.aiohomematic.central.adapter import (
@@ -37,7 +43,8 @@ from openccu_loom_client.compat.aiohomematic.central.adapter import (
 )
 from openccu_loom_client.compat.aiohomematic.central.events import SystemInformationChangedEvent
 from openccu_loom_client.events import ConnectionStateChangedEvent as LoomConnectionStateChangedEvent
-from openccu_loom_client.exceptions import LoomConflictError, LoomForbiddenError, LoomNotFoundError
+from openccu_loom_client.events.synthetic import new_auth_failed_event
+from openccu_loom_client.exceptions import LoomConflictError, LoomForbiddenError, LoomNotFoundError, LoomTransportError
 from openccu_loom_client.wire import DAEMON_API_VERSION
 from openccu_loom_client.wire.enums import DataPointCategory
 from openccu_loom_client.wire.rest import (
@@ -650,6 +657,7 @@ class TestFeaturesChangedSubscriber:
         for target, attr in (
             (central.client_coordinator, "refresh"),
             (central._client, "wait_until_ready"),
+            (central._client, "subscribe_events"),
             (central._client, "start_events"),
             (central, "_bootstrap_model"),
             (central.query_facade, "prefetch_un_ignore_candidates"),
@@ -713,6 +721,95 @@ class TestFeaturesChangedSubscriber:
             # Logged by the adapter, not caught by the bus as a raising handler.
             assert "event handler raised" not in caplog.text
             assert central.system_information.has_backup is False
+        finally:
+            await central.stop()
+
+
+class TestStartOrder:
+    """No event falls between the first snapshot and the stream, and a stream that never opens is reported."""
+
+    @staticmethod
+    async def _start(
+        *, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch, connected: bool
+    ) -> tuple[Any, list[str]]:
+        mock_daemon.get(f"{_BASE}/info", payload=_INFO)
+        mock_daemon.get(f"{_BASE}/system/ccu", payload=[_LITE_ENTRY])
+        mock_daemon.get(f"{_BASE}/interfaces", payload=[])
+        central = await _make_config(mock_daemon=mock_daemon).create_central()
+        order: list[str] = []
+
+        def step(name: str) -> Any:
+            async def record(*_args: Any, **_kwargs: Any) -> None:
+                order.append(name)
+
+            return record
+
+        for target, attr in (
+            (central.client_coordinator, "refresh"),
+            (central._client, "wait_until_ready"),
+            (central._client, "subscribe_events"),
+            (central._client, "start_events"),
+            (central, "_bootstrap_model"),
+            (central.query_facade, "prefetch_un_ignore_candidates"),
+            (central, "_emit_data_points_created"),
+            (central, "_hub_reconcile_loop"),
+        ):
+            monkeypatch.setattr(target, attr, step(attr))
+        monkeypatch.setattr(adapter_module, "_DEGRADED_GRACE_SECONDS", 0.01)
+        central._client._connected = connected
+        await central.start()
+        await asyncio.sleep(0.1)
+        return central, order
+
+    async def test_the_stream_is_subscribed_before_the_model_is_read(
+        self, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        central, order = await self._start(mock_daemon=mock_daemon, monkeypatch=monkeypatch, connected=True)
+        try:
+            steps = [
+                step
+                for step in order
+                if step in {"wait_until_ready", "subscribe_events", "_bootstrap_model", "start_events"}
+            ]
+            assert steps == ["wait_until_ready", "subscribe_events", "_bootstrap_model", "start_events"]
+            assert central.state == CentralState.Running
+        finally:
+            await central.stop()
+
+    async def test_a_credential_rejected_while_the_model_is_read_is_reported(
+        self, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reasons: list[Any] = []
+
+        async def reject(client: Any, **_kwargs: Any) -> bool:
+            await client.events.publish(event=new_auth_failed_event(reason="credential_rejected"))
+            return False
+
+        async def noted(_self: Any, event: Any, /) -> None:
+            reasons.append(event)
+
+        monkeypatch.setattr(adapter_module.LoomCentralAdapter, "_on_auth_failed", noted)
+        mock_daemon.get(f"{_BASE}/info", payload=_INFO)
+        mock_daemon.get(f"{_BASE}/system/ccu", payload=[_LITE_ENTRY])
+        mock_daemon.get(f"{_BASE}/interfaces", payload=[])
+        central = await _make_config(mock_daemon=mock_daemon).create_central()
+
+        async def nothing(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        monkeypatch.setattr(central._client, "wait_until_ready", nothing)
+        monkeypatch.setattr(central._client, "subscribe_events", partial(reject, central._client))
+        monkeypatch.setattr(central, "_bootstrap_model", AsyncMock(side_effect=LoomTransportError("stop here")))
+        with pytest.raises(LoomTransportError):
+            await central.start()
+        assert len(reasons) == 1
+
+    async def test_a_stream_that_never_opened_is_reported(
+        self, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        central, _ = await self._start(mock_daemon=mock_daemon, monkeypatch=monkeypatch, connected=False)
+        try:
+            assert central.state == CentralState.Degraded
         finally:
             await central.stop()
 
@@ -2143,6 +2240,30 @@ class TestCreateBackupAndDownload:
         assert result.filename.startswith("home-unknown-")
         assert result.filename.endswith(".sbk")
 
+    @pytest.mark.parametrize(
+        ("filename", "expected"),
+        [
+            ("../x.sbk", "_x.sbk"),
+            ("/config/x.sbk", "_config_x.sbk"),
+            ("..\\x.sbk", "_x.sbk"),
+            (".hidden.sbk", "hidden.sbk"),
+            ("Otto-3.87.6.20260404-2026-12-31-1200.sbk", "Otto-3.87.6.20260404-2026-12-31-1200.sbk"),
+        ],
+    )
+    async def test_filename_of_the_entry_is_one_plain_name(self, filename: str, expected: str) -> None:
+        """Consumers join the name to a directory."""
+        central = await _make_config().create_central()
+        assert central._archive_filename(entry=SimpleNamespace(filename=filename)) == expected
+
+    async def test_filename_without_a_usable_character_is_rebuilt(self) -> None:
+        central = await _make_config().create_central()
+        assert central._archive_filename(entry=SimpleNamespace(filename="..")).startswith("home-unknown-")
+
+    async def test_rebuilt_filename_is_one_plain_name(self) -> None:
+        central = await _make_config().create_central()
+        central._system_information = SimpleNamespace(hostname="../x", serial=None, version="1/2")
+        assert central._archive_filename(entry=None).startswith("_x-1_2-")
+
     async def test_returns_none_when_the_trigger_yields_no_id(self, connected) -> None:
         central, mock_daemon = connected
         mock_daemon.post(f"{_BASE}/backups", payload={}, status=202)
@@ -2496,6 +2617,27 @@ class TestRebootstrapKeepsIdentity:
         assert sorted(rendered) == sorted(
             [(cdp.unique_id, "idle"), (relay.unique_id, False), (variable.unique_id, 2.0)]
         )
+
+        # Deleted on the CCU while the stream was down.
+        removed: list[str | None] = []
+        subscriptions.subscribe(
+            event_type=AioDeviceRemovedEvent,
+            event_key=variable.unique_id,
+            handler=lambda *, event: removed.append(event.unique_id),
+        )
+        store.drop_sysvar(name="My Var")
+        await adapter._on_store_rebootstrapped()
+        await adapter._on_store_rebootstrapped()
+        await adapter._looper.block_till_done()
+        assert removed == [variable.unique_id]
+
+        # The client has to learn about a rebuild that fails, to repeat it.
+        async def _fail(**_kwargs: object) -> None:
+            raise LoomTransportError("gone")
+
+        monkeypatch.setattr(adapter, "_bootstrap_hub_catalogue", _fail)
+        with pytest.raises(LoomTransportError):
+            await adapter._on_store_rebootstrapped()
 
     async def test_climate_week_profile_follows_the_daemons_current_profile(self) -> None:
         from openccu_loom_client.compat.aiohomematic.model.week_profile import ClimateWeekProfileDp

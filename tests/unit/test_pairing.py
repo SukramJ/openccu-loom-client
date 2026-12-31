@@ -17,6 +17,12 @@ if TYPE_CHECKING:
     from tests.helpers.mock_daemon import MockDaemon
 
 
+@pytest.fixture(autouse=True)
+def _short_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Poll without the pause a real daemon gets; the pause itself is tested in test_pairing_connection.py."""
+    monkeypatch.setattr("openccu_loom_client.pairing._MIN_POLL_GAP_SECONDS", 0.01)
+
+
 def _knobs(mock_daemon: MockDaemon) -> dict[str, object]:
     return {"host": mock_daemon.host, "port": mock_daemon.port, "tls": False}
 
@@ -54,7 +60,7 @@ async def test_pairing_happy_path(mock_daemon: MockDaemon) -> None:
             "poll": "secret-poll",
             "nonce": nonce_hex,
             "expires_in": 300,
-            "interval": 2,
+            "interval": 0,
             "fingerprint": "",
         },
     )
@@ -127,9 +133,7 @@ async def test_pairing_slow_down_keeps_polling(mock_daemon: MockDaemon) -> None:
     assert result.token is None
 
 
-async def test_fingerprint_mismatch_aborts_and_withdraws(
-    mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_fingerprint_mismatch_aborts_and_withdraws(mock_daemon: MockDaemon) -> None:
     """A daemon naming a certificate this connection did not see is an interceptor sign."""
     mock_daemon.post(
         "/api/v1/pairing",
@@ -144,7 +148,6 @@ async def test_fingerprint_mismatch_aborts_and_withdraws(
         },
     )
     mock_daemon.delete("/api/v1/pairing/req3", status=204)
-    monkeypatch.setattr("openccu_loom_client.pairing.seen_fingerprint", lambda *, resp: b"\xee" * 32)
     with pytest.raises(PairingFingerprintMismatchError):
         await start_pairing(app="app", role="operator", **_knobs(mock_daemon))
     withdrawals = [r for r in mock_daemon.requests if r.method == "DELETE"]

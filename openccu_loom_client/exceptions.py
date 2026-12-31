@@ -23,7 +23,8 @@ daemon's problem+json title.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Final
 
 from aiohomematic.exceptions import BaseHomematicException
 
@@ -32,6 +33,18 @@ from openccu_loom_client.wire.rest import Code, Feature, Problem
 # Stable problem-type URI prefix the daemon uses for its error catalogue.
 # See assets/openapi.yaml -> components.schemas.Problem.type.enum.
 _PROBLEM_URI_PREFIX = "https://openccu-loom.dev/errors/"
+
+# Upper bound on the peer's text inside an exception message, which reaches
+# log lines and forms.
+_MESSAGE_TEXT_MAX = 200
+
+
+def _one_line(*, text: str) -> str:
+    """Return ``text`` as one bounded line of printable characters."""
+    # Cut first: the rest of a long text is not worth walking.
+    printable = "".join(c if c.isprintable() else " " for c in text[: 2 * _MESSAGE_TEXT_MAX])
+    line = " ".join(printable.split())
+    return line if len(line) <= _MESSAGE_TEXT_MAX else f"{line[:_MESSAGE_TEXT_MAX]}…"
 
 
 class BaseLoomException(BaseHomematicException):
@@ -71,6 +84,17 @@ class LoomIncompatibleVersionError(LoomTransportError):
     only when somebody upgrades. Home Assistant's split between
     ``ConfigEntryNotReady`` (retry me) and ``ConfigEntryError`` (tell the user)
     is exactly that question; catch this before the base class to answer it.
+    """
+
+
+class LoomUnusableAnswerError(LoomTransportError):
+    """
+    An answer arrived that this client does not take.
+
+    It is larger than any the daemon has a reason to send, or its JSON is
+    nested too deeply or holds a number JSON has no form for. The request did
+    reach its target, and asking again would bring the same answer, so the
+    client never retries it.
     """
 
 
@@ -134,6 +158,38 @@ class LoomUnsupportedOperationError(BaseLoomException):
     aiohomematic exception too, so ``homematicip_local``'s handlers catch it and
     render their own typed error rather than a generic ``unknown_error``.
     """
+
+
+class LoomPathSegmentError(BaseLoomException):
+    """
+    A name or an address cannot stand in a request path: it is empty, ``.`` or ``..``.
+
+    Raised before any request is made.
+    """
+
+
+class LoomWriteOutcomeUnknownError(BaseLoomException):
+    """
+    The connection was lost while the daemon was executing a write that is sent only once.
+
+    The daemon had taken the write and was still working on it, so whether
+    the device acted is not known. The write is not repeated: for a button
+    press a second one could act twice.
+    """
+
+
+class LoomAlarmZonesError(BaseLoomException):
+    """
+    A command to the master alarm panel did not reach every zone.
+
+    ``errors`` maps the display name of each zone that was not armed or
+    disarmed to the reason. The other zones have been asked regardless.
+    """
+
+    def __init__(self, *, message: str, errors: Mapping[str, str]) -> None:
+        """Record the failed zones beside the message."""
+        super().__init__(message)
+        self.errors: Final = dict(errors)
 
 
 class LoomDeviceFirmwareError(BaseLoomException):
@@ -213,7 +269,7 @@ class LoomHttpError(BaseLoomException):
     def _format_message(self) -> str:
         where = f"{self.method} {self.url}" if self.method and self.url else "<request>"
         if self.problem is not None:
-            title = self.problem.title or self.problem.type
+            title = _one_line(text=self.problem.title or str(self.problem.type))
             return f"[{self.status}] {where}: {title}"
         return f"[{self.status}] {where}: <no problem+json body>"
 
@@ -242,11 +298,12 @@ class LoomSupersededError(LoomConflictError):
     """
     A write to the CCU was not sent because a newer one to the same value was (409, api 21.25.0).
 
-    Nothing failed: the newer value stands. The control paths
-    (``LoomStore.set_value``, ``CustomDataPoint.invoke``, ``DeviceClient``)
-    therefore only log it. It reaches callers of the operations and an editor
-    that writes a paramset through the configuration coordinator, because that
-    edit did not take effect.
+    The newer value stands, so the control paths (``LoomStore.set_value``,
+    ``CustomDataPoint.invoke``, ``DeviceClient``) only log it. They raise it
+    for a lock and a garage door: there the caller must learn that the
+    command did not go out. It also reaches callers of the operations and an
+    editor that writes a paramset through the configuration coordinator,
+    because that edit did not take effect.
     """
 
 

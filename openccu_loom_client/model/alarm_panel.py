@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any, Final
+
+from openccu_loom_client.exceptions import BaseLoomException, LoomAlarmZonesError
 
 if TYPE_CHECKING:
     from openccu_loom_client.store import LoomStore
@@ -15,6 +18,12 @@ if TYPE_CHECKING:
         AlarmPanelEntity,
         AlarmZoneStatus,
     )
+
+_LOGGER: Final = logging.getLogger(__name__)
+
+# What one zone's command may fail with without keeping the others from being
+# asked; ValueError is an answer that does not have the documented shape.
+_ZONE_FAILURES: Final = (BaseLoomException, ValueError)
 
 # The daemon's pseudo-zone id of the aggregate master panel
 # (``alarmpanel.MasterZoneID``, wire-stable).
@@ -35,6 +44,17 @@ def _token(*, value: Any) -> str | None:
     if value is None:
         return None
     return str(getattr(value, "value", value))
+
+
+def _zone_label(*, panel: AlarmPanel, taken: dict[str, str]) -> str:
+    """Return the zone's name, with its id when another zone of that name is already listed."""
+    return panel.name if panel.name not in taken else f"{panel.name} ({panel.zone_id})"
+
+
+def _zones_error(*, what: str, errors: dict[str, str]) -> LoomAlarmZonesError:
+    """Build the one error a master command ends with."""
+    named = "; ".join(f"{zone}: {reason}" for zone, reason in errors.items())
+    return LoomAlarmZonesError(message=f"{what} — {named}" if named else what, errors=errors)
 
 
 class AlarmPanel:
@@ -261,30 +281,72 @@ class AlarmPanel:
         """
         Arm this panel's zone (master: every zone configuring the mode).
 
-        The master fan-out mirrors the daemon's MQTT ``MasterArm``
-        semantics: zones whose config does not offer ``mode`` are
-        skipped silently, the rest are armed best-effort.
+        The master asks every zone that offers ``mode``, as the daemon's MQTT
+        ``MasterArm`` does; a zone whose configuration does not offer it is
+        left alone. The zones that could not be armed are collected and raised
+        at the end as one :class:`LoomAlarmZonesError`, the others stay armed.
+        A zone whose modes are not known yet is read again, and named in that
+        error when they stay unknown. No zone offering the mode is an error,
+        too: nothing was armed.
         """
         if not self.is_master:
             await self._store.arm_alarm_zone(
                 zone_id=self.zone_id, mode=mode, code=code, force=force, skip_delay=skip_delay, bypass=bypass
             )
             return
-        for panel in list(self._store.alarm_panels):
-            if panel.is_master or mode not in panel.supported_modes:
+        if not all(self._modes_known(panel=panel) for panel in self._zone_panels()):
+            try:
+                await self._store.refresh_alarm_panels()
+            except _ZONE_FAILURES as err:
+                _LOGGER.warning("the arming modes of the alarm zones could not be read: %s", err)
+        errors: dict[str, str] = {}
+        zones = self._zone_panels()
+        asked = False
+        for panel in zones:
+            if not self._modes_known(panel=panel):
+                errors[_zone_label(panel=panel, taken=errors)] = "its arming modes are not known"
                 continue
-            await self._store.arm_alarm_zone(
-                zone_id=panel.zone_id, mode=mode, code=code, force=force, skip_delay=skip_delay, bypass=bypass
-            )
+            if mode not in panel.supported_modes:
+                continue
+            asked = True
+            try:
+                await self._store.arm_alarm_zone(
+                    zone_id=panel.zone_id, mode=mode, code=code, force=force, skip_delay=skip_delay, bypass=bypass
+                )
+            except _ZONE_FAILURES as err:
+                errors[_zone_label(panel=panel, taken=errors)] = str(err)
+        if not asked and not errors:
+            for panel in zones:
+                errors[_zone_label(panel=panel, taken=errors)] = f"does not offer the mode {mode!r}"
+            raise _zones_error(what=f"no alarm zone offers the mode {mode!r}", errors=errors)
+        if errors:
+            raise _zones_error(what="not every alarm zone was armed", errors=errors)
+
+    def _zone_panels(self) -> list[AlarmPanel]:
+        """Return the panels of the real zones."""
+        return [panel for panel in self._store.alarm_panels if not panel.is_master]
+
+    def _modes_known(self, *, panel: AlarmPanel) -> bool:
+        return self._store.alarm_panel_modes_known(unique_id=panel.unique_id)
 
     async def disarm(self, *, code: str | None = None) -> None:
-        """Disarm this panel's zone (master: every zone, best-effort)."""
+        """
+        Disarm this panel's zone (master: every zone).
+
+        The master asks every zone, also after one refused; the refusals are
+        raised at the end as one :class:`LoomAlarmZonesError`.
+        """
         if not self.is_master:
             await self._store.disarm_alarm_zone(zone_id=self.zone_id, code=code)
             return
-        for panel in list(self._store.alarm_panels):
-            if not panel.is_master:
+        errors: dict[str, str] = {}
+        for panel in self._zone_panels():
+            try:
                 await self._store.disarm_alarm_zone(zone_id=panel.zone_id, code=code)
+            except _ZONE_FAILURES as err:
+                errors[_zone_label(panel=panel, taken=errors)] = str(err)
+        if errors:
+            raise _zones_error(what="not every alarm zone was disarmed", errors=errors)
 
     async def silence(self, *, code: str | None = None) -> None:
         """Silence sounding outputs (master: daemon-side silence-all)."""

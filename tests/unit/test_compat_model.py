@@ -1292,6 +1292,31 @@ class TestHubAggregateFetch:
             }
         )
 
+    async def test_a_replaced_message_is_read_although_the_count_stands(self) -> None:
+        aggregate = self._aggregate()
+        aggregate.alarm_messages.value = 1
+        hub = _FakeHubOps(alarms=[SimpleNamespace(central="home", name="A", display_name="Water", timestamp=None)])
+        coord, _loom_bus, _group, looper, seen = TestHubPushRouting()._coordinator(hub=hub, aggregate=[aggregate])
+        await coord.fetch_hub_singleton_data()
+        dp = coord.alarm_messages_dp
+        assert dp is not None
+        assert dp.attributes == {"alarm_1": "Water"}
+        await looper.block_till_done()
+        seen.clear()
+
+        hub._alarms = [SimpleNamespace(central="home", name="B", display_name="Smoke", timestamp=None)]
+        await coord.fetch_hub_singleton_data(scheduled=True)
+        assert dp.attributes == {"alarm_1": "Smoke"}
+        await looper.block_till_done()
+        assert dp.unique_id in seen
+
+    async def test_no_message_costs_no_further_read(self) -> None:
+        hub = _FakeHubOps()
+        coord, *_ = TestHubPushRouting()._coordinator(hub=hub, aggregate=[self._aggregate()])
+        await coord.fetch_hub_singleton_data()
+        await coord.fetch_hub_singleton_data(scheduled=True)
+        assert hub.alarm_calls == 1
+
     async def test_aggregate_seeds_all_singletons_in_one_call(self) -> None:
         coord, _loom_bus, _group, looper, _seen = TestHubPushRouting()._coordinator(
             interfaces=[_iface()], aggregate=[self._aggregate()]
@@ -1775,7 +1800,9 @@ class TestEventBridge:
         group = bus.create_subscription_group(name="t")
         looper = Looper()
         ha_bus = AioEventBus(task_scheduler=looper)
-        install_refresh_bridge(group=group, store=LoomStore(), ha_bus=ha_bus, central_name="home")
+        store = LoomStore()
+        store.set_central_id(central_id="home")
+        install_refresh_bridge(group=group, store=store, ha_bus=ha_bus, central_name="home")
         return bus, looper, ha_bus
 
     async def test_device_trigger_becomes_aiohomematic_event(self) -> None:
@@ -1838,6 +1865,56 @@ class TestEventBridge:
         assert len(seen) == 1
         assert seen[0].new_state == CentralState.RUNNING
         assert seen[0].central_name == "home"
+
+    async def test_the_state_of_another_central_is_not_passed_on(self) -> None:
+        bus, looper, ha_bus = self._wire()
+        seen: list[AioCentralStateChangedEvent] = []
+        ha_bus.create_subscription_group(name="x").subscribe(
+            event_type=AioCentralStateChangedEvent, event_key=None, handler=lambda *, event: seen.append(event)
+        )
+        await bus.publish(
+            event=LoomCentralStateChangedEvent(
+                seq=1,
+                kind=Kind.change,
+                ts="2026-05-24T08:00:00Z",
+                payload=CentralStateChangedPayload.model_validate(
+                    {"central": "other", "old_state": "starting", "new_state": "running"}
+                ),
+            )
+        )
+        await looper.block_till_done()
+        assert not seen
+
+    async def test_a_trigger_of_an_unknown_type_is_dropped(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A key press would be the wrong guess: automations act on it."""
+        bus, looper, ha_bus = self._wire()
+        seen: list[AioDeviceTriggerEvent] = []
+        ha_bus.create_subscription_group(name="x").subscribe(
+            event_type=AioDeviceTriggerEvent, event_key=None, handler=lambda *, event: seen.append(event)
+        )
+        for _ in range(2):
+            await bus.publish(
+                event=LoomDeviceTriggerEvent(
+                    seq=1,
+                    kind=Kind.change,
+                    ts="2026-05-24T08:00:00Z",
+                    payload=DeviceTriggerPayload.model_validate(
+                        {
+                            "central": "home",
+                            "interface_id": "home:HmIP-RF",
+                            "device_address": "VCU1",
+                            "channel": 1,
+                            "event_type": "something_new",
+                            "parameter": "PRESS_SHORT",
+                            "value": True,
+                            "unique_id": "loom_test_vcu1_1_press_short",
+                        }
+                    ),
+                )
+            )
+        await looper.block_till_done()
+        assert not seen
+        assert [r.levelname for r in caplog.records if "something_new" in r.getMessage()] == ["WARNING"]
 
     async def test_device_create_remove_become_lifecycle_events(self) -> None:
         bus, looper, ha_bus = self._wire()

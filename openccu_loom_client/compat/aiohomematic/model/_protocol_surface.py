@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from openccu_loom_client.compat.aiohomematic.model.outage import _OutageAware
 from openccu_loom_client.wire.enums import DataPointType, DataPointUsage, ParamsetKey
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ class _NameData:
         self.full_name = full_name
 
 
-class _CommonProtocolSurface:
+class _CommonProtocolSurface(_OutageAware):
     """Protocol members shared by every aiohomematic data-point kind."""
 
     # ---- type / classification ----
@@ -200,7 +201,9 @@ class _GenericProtocolSurface(_CommonProtocolSurface):
         @property
         def full_name(self) -> str: ...  # kwonly: disable
 
-        async def send_value(self, *, value: Any, priority: str | None = None) -> None: ...  # kwonly: disable
+        async def send_value(  # kwonly: disable
+            self, *, value: Any, priority: str | None = None, retry: bool | None = None
+        ) -> None: ...
 
     @property
     def paramset_key(self) -> ParamsetKey:
@@ -558,7 +561,7 @@ class _HubProtocolSurface(_CommonProtocolSurface):
 
     @property
     def available(self) -> bool:
-        return True
+        return not self._is_cut_off
 
     @property
     def is_valid(self) -> bool:

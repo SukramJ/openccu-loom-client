@@ -8,16 +8,69 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Final, TypeVar
+from urllib.parse import quote
+from uuid import uuid4
 
 from pydantic import BaseModel
 
-from openccu_loom_client.exceptions import LoomConflictError, LoomSupersededError
+from openccu_loom_client.exceptions import (
+    LoomConflictError,
+    LoomPathSegmentError,
+    LoomSupersededError,
+    LoomWriteOutcomeUnknownError,
+)
 
 if TYPE_CHECKING:
     from openccu_loom_client.transport.http import HttpTransport
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+# Segments a URL parser resolves instead of sending; quoting leaves them as
+# they are, and an empty one shifts every segment behind it.
+_UNADDRESSABLE_SEGMENTS: Final = frozenset({"", ".", ".."})
+
+
+def path_segment(value: str | int, /) -> str:
+    """
+    Return ``value`` as exactly one segment of a request path.
+
+    Everything a path gives a meaning to (``/``, ``?``, ``#``, ``%``) is
+    percent-encoded, so a name reaches the daemon as the name it is and the
+    request stays on the route the caller chose. An empty value, ``.`` and
+    ``..`` cannot be sent as a segment and raise
+    :class:`LoomPathSegmentError`.
+
+    The daemon routes on the decoded path (openccu-loom
+    ``internal/north/rest/routing_decode.go``): an encoded ``/`` separates
+    segments there, so a name with a slash is answered with 404.
+    """
+    text = str(value)
+    if text in _UNADDRESSABLE_SEGMENTS:
+        msg = f"{text!r} cannot be addressed at the daemon"
+        raise LoomPathSegmentError(msg)
+    return quote(text, safe="")
+
+
+# The daemon's answer to a second request with the key of one it is still
+# executing: 409 ``conflict`` with this title (openccu-loom
+# ``internal/north/rest/middleware/idempotency.go``). An overtaken write has
+# the same status and problem type and the title "Superseded by a newer write"
+# (``internal/north/rest/handlers/write.go``).
+_IN_FLIGHT_TITLE: Final = "Request already in flight"
+
+
+def once_headers() -> dict[str, str]:
+    """
+    Return the headers of a write the daemon must execute at most once.
+
+    Goes with ``allow_retry=False``. That alone stops only this package's
+    repeat: aiohttp itself sends a PUT a second time when the connection
+    drops before the answer. The second request carries the same key, and the
+    daemon answers it from the first one instead of running it again
+    (``middleware.Idempotency``, mounted for every mutating route).
+    """
+    return {"Idempotency-Key": uuid4().hex}
 
 
 @contextmanager
@@ -29,12 +82,22 @@ def ccu_write() -> Iterator[None]:
     for a write a newer one overtook. A locked channel or a missing edit lock
     has the same problem type ``conflict`` with status 423 and stays a plain
     :class:`LoomConflictError`.
+
+    A write sent with :func:`once_headers` can meet itself: the daemon
+    answers 409 when the connection was lost and the write arrived again while
+    the first one was still running. That is
+    :class:`LoomWriteOutcomeUnknownError`.
     """
     try:
         yield
     except LoomConflictError as err:
         if err.status != HTTPStatus.CONFLICT:
             raise
+        if err.problem is not None and err.problem.title == _IN_FLIGHT_TITLE:
+            msg = (
+                "the connection was lost while the daemon was executing the write; whether it took effect is not known"
+            )
+            raise LoomWriteOutcomeUnknownError(msg) from err
         raise LoomSupersededError(
             status=err.status, problem=err.problem, raw_body=err.raw_body, method=err.method, url=err.url
         ) from err

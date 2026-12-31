@@ -26,6 +26,9 @@ State-key reference (daemon ``internal/payload/state.go`` +
 * siren    — ``state`` ("on"/"off")
 * switch   — ``is_on`` (bool)
 * valve    — ``is_open`` (bool) / ``current_level_pct`` (0-100)
+
+A key that is null, missing or of another type means the daemon does not know
+that state. It reads as ``None`` here, never as "unlocked", "off" or "closed".
 """
 
 from __future__ import annotations
@@ -58,6 +61,9 @@ _CLIMATE_PROFILE_VALUES: Final = {p.value for p in ClimateProfile}
 _GARAGE_VENT_POSITION: Final = 10
 _GARAGE_VENT_MAX_POSITION: Final = 50
 _DOOR_STATE_VENTILATION: Final = "VENTILATION_POSITION"
+
+_KIND_SMOKE_SIREN: Final = "siren_smoke"
+_SIREN_STATES: Final[dict[str, bool]] = {"on": True, "off": False}
 
 # ``play_sound`` service fields the sound player's ``turn_on`` reads under
 # another key; ``soundfile`` and ``ramp_time`` depend on the value and on the
@@ -141,6 +147,11 @@ def _as_int(*, value: Any) -> int | None:
     return int(value) if isinstance(value, (int, float)) else None
 
 
+def _as_bool(*, value: Any) -> bool | None:
+    """Return a state flag, ``None`` when it is missing, null or no boolean."""
+    return value if isinstance(value, bool) else None
+
+
 _CATEGORY_BY_STRING: dict[str, DataPointCategory] = {
     "light": DataPointCategory.Light,
     "cover": DataPointCategory.Cover,
@@ -189,6 +200,8 @@ class _CustomEntitySurface(_CustomProtocolSurface, CustomDataPoint):
     @property
     def available(self) -> bool:
         """Return the owning device's availability, defaulting to ``True`` when unknown."""
+        if self._is_cut_off:
+            return False
         device = self.device
         return bool(device.available) if device is not None else True
 
@@ -310,6 +323,11 @@ class CustomDpSwitch(_CustomEntitySurface):
         return bool(generic) if generic is not None else None
 
     @property
+    def is_valid(self) -> bool:
+        """Return whether a state has been received and says whether the switch is on."""
+        return super().is_valid and self.value is not None
+
+    @property
     def is_on(self) -> bool:
         """Return whether the switch is on (``is_on`` state key, else generic ``STATE`` DP)."""
         return bool(self.value)
@@ -349,9 +367,15 @@ class CustomDpDimmer(_CustomEntitySurface):
     _category: ClassVar[DataPointCategory] = DataPointCategory.Light
 
     @property
-    def is_on(self) -> bool:
-        """Return whether the light is on, from the ``state`` key ("ON"/"OFF")."""
-        return str(self._state.get("state", "OFF")).upper() == "ON"
+    def is_valid(self) -> bool:
+        """Return whether the light's state is known."""
+        return self.is_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether the light is on ("ON"/"OFF" under ``state``), or ``None`` if that is not known."""
+        state = self._state.get("state")
+        return state.upper() == "ON" if isinstance(state, str) else None
 
     @property
     def brightness(self) -> int | None:
@@ -643,13 +667,16 @@ class _CoverSurface(_CustomEntitySurface):
 
     @property
     def _state_token(self) -> str:
-        """Return the lower-cased ``state`` token (e.g. "closed"/"opening")."""
-        return str(self._state.get("state", "")).lower()
+        """Return the lower-cased ``state`` token (e.g. "closed"/"opening"), empty if there is none."""
+        state = self._state.get("state")
+        return state.lower() if isinstance(state, str) else ""
 
     @property
-    def is_closed(self) -> bool:
+    def is_closed(self) -> bool | None:
         """
         Return whether the cover is closed, per the daemon's ``state`` token.
+
+        ``None`` when neither the token nor a position is known.
 
         Position 0 remains the fallback for a payload without a token: the
         daemon derives "closed" from exactly that (Position.Closed is
@@ -659,7 +686,7 @@ class _CoverSurface(_CustomEntitySurface):
         if self._state_token:
             return self._state_token == "closed"  # noqa: S105 # nosec B105 — cover state token, not a secret
         pos = self.current_position
-        return pos == 0 if pos is not None else False
+        return pos == 0 if pos is not None else None
 
     @property
     def is_opening(self) -> bool:
@@ -772,6 +799,11 @@ class CustomDpGarage(_CoverSurface):
 
     # The select showing the door's mode, linked by the adapter that builds it.
     door_mode: CombinedGarageDoorModeDp | None = None
+
+    @property
+    def _is_safety_relevant(self) -> bool:
+        """Return ``True``: nobody can confirm a closed door while the daemon is unreachable."""
+        return True
 
     @property
     def current_position(self) -> int | None:
@@ -1055,24 +1087,33 @@ class BaseCustomDpLock(_CustomEntitySurface):
         return name if name in ("BUTTON_LOCK", "GLOBAL_BUTTON_LOCK") else ""
 
     @property
-    def is_locked(self) -> bool:
-        """Return whether the lock is locked, from the ``is_locked`` state key."""
-        return bool(self._state.get("is_locked"))
+    def _is_safety_relevant(self) -> bool:
+        """Return whether this is a door lock; ``button`` marks a device's operating lock."""
+        return not self.capabilities.button
+
+    # ``is_valid`` stays "a state has been received" for an unknown lock:
+    # ``homematicip_local`` then renders ``is_locked`` as it is, ``None``
+    # included, while for an invalid lock it falls back to the restored state.
 
     @property
-    def is_locking(self) -> bool:
-        """Return whether the lock is currently locking, from the ``is_locking`` state key."""
-        return bool(self._state.get("is_locking"))
+    def is_locked(self) -> bool | None:
+        """Return whether the lock is locked, or ``None`` if the state is not known."""
+        return _as_bool(value=self._state.get("is_locked"))
 
     @property
-    def is_unlocking(self) -> bool:
-        """Return whether the lock is currently unlocking, from the ``is_unlocking`` state key."""
-        return bool(self._state.get("is_unlocking"))
+    def is_locking(self) -> bool | None:
+        """Return whether the lock is currently locking, or ``None`` if that is not known."""
+        return _as_bool(value=self._state.get("is_locking"))
 
     @property
-    def is_jammed(self) -> bool:
-        """Return whether the lock is jammed, from the ``is_jammed`` state key."""
-        return bool(self._state.get("is_jammed"))
+    def is_unlocking(self) -> bool | None:
+        """Return whether the lock is currently unlocking, or ``None`` if that is not known."""
+        return _as_bool(value=self._state.get("is_unlocking"))
+
+    @property
+    def is_jammed(self) -> bool | None:
+        """Return whether the lock is jammed, or ``None`` if that is not known."""
+        return _as_bool(value=self._state.get("is_jammed"))
 
     async def lock(self) -> None:
         """Lock the device."""
@@ -1096,9 +1137,20 @@ class BaseCustomDpSiren(_CustomEntitySurface):
     _category: ClassVar[DataPointCategory] = DataPointCategory.Siren
 
     @property
-    def is_on(self) -> bool:
-        """Return whether the siren is on, from the ``state`` key ("on"/"off")."""
-        return str(self._state.get("state", "off")).lower() == "on"
+    def _is_safety_relevant(self) -> bool:
+        """Return whether this is the siren of a smoke detector, whose state is the detector's alarm."""
+        return self.kind == _KIND_SMOKE_SIREN
+
+    @property
+    def is_valid(self) -> bool:
+        """Return whether the siren's state is known."""
+        return self.is_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether the siren is on, or ``None`` if the ``state`` key is neither "on" nor "off"."""
+        state = self._state.get("state")
+        return _SIREN_STATES.get(state.lower()) if isinstance(state, str) else None
 
     @property
     def available_tones(self) -> Any:
@@ -1172,14 +1224,19 @@ class CustomDpIpIrrigationValve(_CustomEntitySurface):
     _category: ClassVar[DataPointCategory] = DataPointCategory.Valve
 
     @property
-    def value(self) -> bool:
-        """Return whether the valve is open, from the ``is_open`` state key."""
-        return bool(self._state.get("is_open"))
+    def is_valid(self) -> bool:
+        """Return whether the valve's state is known."""
+        return self.is_open is not None
 
     @property
-    def is_open(self) -> bool:
-        """Return whether the valve is open, from the ``is_open`` state key."""
-        return bool(self._state.get("is_open"))
+    def value(self) -> bool | None:
+        """Return whether the valve is open, or ``None`` if the state is not known."""
+        return self.is_open
+
+    @property
+    def is_open(self) -> bool | None:
+        """Return whether the valve is open, or ``None`` if the state is not known."""
+        return _as_bool(value=self._state.get("is_open"))
 
     @property
     def group_value(self) -> Any:
@@ -1330,7 +1387,7 @@ _KIND_TO_CLASS: dict[str, type[_CustomEntitySurface]] = {
     "climate_hmip": CustomDpIpThermostat,
     "lock": BaseCustomDpLock,
     "siren": BaseCustomDpSiren,
-    "siren_smoke": BaseCustomDpSiren,
+    _KIND_SMOKE_SIREN: BaseCustomDpSiren,
     "siren_sound": CustomDpSoundPlayer,
     "switch": CustomDpSwitch,
     "valve_irrigation": CustomDpIpIrrigationValve,

@@ -78,7 +78,8 @@ class DiagnosisTracker:
         Load the daemon's open set and publish what changed against the held one.
 
         Best-effort: a failed read is logged and leaves the held set as it was
-        (the next reconnect or re-bootstrap reads again). A daemon that
+        (the next reconnect or re-bootstrap reads again), and an entry
+        openccu-data does not accept is skipped. A daemon that
         predates the endpoint has no diagnoses to offer, so its 404 leaves the
         set empty without a warning.
         """
@@ -91,9 +92,16 @@ class DiagnosisTracker:
             except Exception:
                 _LOGGER.warning("central %s: reading the open diagnoses failed", self._central_name, exc_info=True)
                 return
-            snapshot = [
-                to_diagnosis_object(wire=item) for item in wire if self.matches_central(central=item.scope.central)
-            ]
+            snapshot: list[DiagnosisObject] = []
+            for item in wire:
+                if not self.matches_central(central=item.scope.central):
+                    continue
+                try:
+                    snapshot.append(to_diagnosis_object(wire=item))
+                except ValueError:
+                    _LOGGER.warning(
+                        "central %s: ignoring a malformed diagnosis in the snapshot", self._central_name, exc_info=True
+                    )
             await self._publish(changes=self._set.replace(snapshot))
 
     async def on_changed(self, event: DiagnosisChangedEvent, /) -> None:

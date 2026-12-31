@@ -26,6 +26,7 @@ from openccu_loom_client.canonical import canonical_unique_id
 from openccu_loom_client.compat.aiohomematic._upstream import HUB_ADDRESS, INSTALL_MODE_ADDRESS
 from openccu_loom_client.compat.aiohomematic.model._protocol_surface import _SysvarProtocolSurface
 from openccu_loom_client.compat.aiohomematic.model.hub._surface import _HubEntitySurface
+from openccu_loom_client.compat.aiohomematic.model.outage import DETECTOR_CLASSES
 from openccu_loom_client.wire.enums import DataPointCategory
 
 if TYPE_CHECKING:
@@ -1065,6 +1066,11 @@ class SecurityClassDp(HubSingletonDp):
     def security_class(self) -> str:
         """Return the hazard/fault class this sensor tracks."""
         return self._security_class
+
+    @property
+    def _is_safety_relevant(self) -> bool:
+        """Return whether the class stands for a smoke, water or gas detector."""
+        return self._security_class in DETECTOR_CLASSES
 
     @property
     def device_class(self) -> str | None:

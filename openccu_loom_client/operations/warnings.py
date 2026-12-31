@@ -21,9 +21,7 @@ arrives as :class:`~openccu_loom_client.exceptions.LoomNotFoundError`.
 
 from __future__ import annotations
 
-from urllib.parse import quote
-
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import Warning as LoomWarning, WarningList
 
 
@@ -56,7 +54,7 @@ class WarningsOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/warnings/{quote(warning_id, safe='')}/silence",
+            path=f"/warnings/{path_segment(warning_id)}/silence",
             json_body={"days": days},
             allow_retry=True,
         )
@@ -70,6 +68,6 @@ class WarningsOperations(_OperationsBase):
         """
         await self._transport.request(
             method="DELETE",
-            path=f"/warnings/{quote(warning_id, safe='')}/silence",
+            path=f"/warnings/{path_segment(warning_id)}/silence",
             allow_retry=True,
         )

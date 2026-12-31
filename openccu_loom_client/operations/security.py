@@ -27,9 +27,7 @@ the snapshot carries the fold, the escalation order and the per-class
 
 from __future__ import annotations
 
-from urllib.parse import quote
-
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     SecurityClassState,
     SecurityFault,
@@ -65,9 +63,7 @@ class SecurityOperations(_OperationsBase):
         per-class entry this is never truncated, so it answers "which
         detectors exactly" for one class.
         """
-        payload = await self._transport.request(
-            method="GET", path=f"/security/classes/{quote(security_class, safe='')}"
-        )
+        payload = await self._transport.request(method="GET", path=f"/security/classes/{path_segment(security_class)}")
         return SecurityClassState.model_validate(payload)
 
     # ---- classified sources ----
@@ -124,7 +120,7 @@ class SecurityOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/security/sources/{quote(ref, safe='')}",
+            path=f"/security/sources/{path_segment(ref)}",
             json_body=self._to_json_body(override),
             allow_retry=True,
         )
@@ -146,6 +142,6 @@ class SecurityOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/security/faults/{quote(fault_id, safe='')}/acknowledge",
+            path=f"/security/faults/{path_segment(fault_id)}/acknowledge",
             allow_retry=False,
         )

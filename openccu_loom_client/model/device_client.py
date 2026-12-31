@@ -12,12 +12,13 @@ daemon's REST operations so the existing handlers dispatch unchanged on
 the loom backend.
 
 aiohomematic-only knobs (``wait_for_callback``, ``rx_mode``,
-``check_against_pd``, ``retry``, ``convert_from_pd``) are accepted and
+``check_against_pd``, ``convert_from_pd``) are accepted and
 ignored — the daemon owns write serialization and value typing.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import logging
 from typing import TYPE_CHECKING, Any, Final
 
@@ -26,6 +27,7 @@ from openccu_loom_client.operations.datapoints import DataPointsOperations
 from openccu_loom_client.operations.links import LinksOperations
 
 if TYPE_CHECKING:
+    from openccu_loom_client.store import LoomStore
     from openccu_loom_client.transport.http import HttpTransport
 
 _LOGGER: Final = logging.getLogger(__name__)
@@ -33,6 +35,8 @@ _LOGGER: Final = logging.getLogger(__name__)
 # aiohomematic ParamsetKey members; anything else passed as ``paramset_key``
 # is a peer channel address and routes to the link-paramset surface.
 _PARAMSET_KEYS = frozenset({"MASTER", "VALUES", "LINK", "SERVICE"})
+# The paramsets that hold configuration only; writing them twice changes nothing.
+_ACTIONLESS_PARAMSET_KEYS = frozenset({"MASTER", "LINK"})
 
 
 def _split_channel_address(*, channel_address: str) -> tuple[str, int]:
@@ -55,20 +59,55 @@ class DeviceClient:
     link surface.
     """
 
-    __slots__ = ("_datapoints", "_device_address", "_links")
+    __slots__ = ("_datapoints", "_device_address", "_links", "_store")
 
-    def __init__(self, *, transport: HttpTransport, device_address: str) -> None:
-        """Build the shim against the store's transport for one device."""
+    def __init__(self, *, transport: HttpTransport, device_address: str, store: LoomStore | None = None) -> None:
+        """
+        Build the shim against the store's transport for one device.
+
+        ``store`` answers what a written parameter is; without one every
+        write counts as an action and is sent at most once.
+        """
+        self._store = store
         self._device_address = device_address
         self._datapoints = DataPointsOperations(transport=transport)
         self._links = LinksOperations(transport=transport)
 
-    async def set_value(self, *, channel_address: str, parameter: str, value: Any, **_kwargs: Any) -> None:
-        """Write a single data-point value (``ParamsetKey.VALUES``)."""
+    def _may_repeat(self, *, address: str, channel: int, parameters: Iterable[str], retry: bool | None) -> bool:
+        """Return whether a write may be sent again: the caller allows it and no parameter is an action."""
+        if retry is False or self._store is None:
+            return False
+        return all(
+            self._store.is_repeatable_write(address=address, channel=channel, parameter=parameter)
+            for parameter in parameters
+        )
+
+    def _is_entrance(self, *, address: str, channel: int) -> bool:
+        """Return whether the channel drives a lock or a garage door."""
+        return self._store is not None and self._store.is_entrance_channel(address=address, channel=channel)
+
+    async def set_value(
+        self, *, channel_address: str, parameter: str, value: Any, retry: bool | None = None, **_kwargs: Any
+    ) -> None:
+        """
+        Write a single data-point value (``ParamsetKey.VALUES``).
+
+        ``retry=False`` sends it at most once, as an ACTION parameter always
+        is. A write a newer one overtook is an error only for a lock or a
+        garage door.
+        """
         address, channel = _split_channel_address(channel_address=channel_address)
         try:
-            await self._datapoints.set_value(address=address, channel=channel, parameter=parameter, value=value)
+            await self._datapoints.set_value(
+                address=address,
+                channel=channel,
+                parameter=parameter,
+                value=value,
+                retry=self._may_repeat(address=address, channel=channel, parameters=(parameter,), retry=retry),
+            )
         except LoomSupersededError:
+            if self._is_entrance(address=address, channel=channel):
+                raise
             _LOGGER.debug("Write to %s:%s/%s superseded by a newer one", address, channel, parameter)
 
     async def get_value(self, *, channel_address: str, parameter: str, **_kwargs: Any) -> Any:
@@ -97,6 +136,7 @@ class DeviceClient:
         values: dict[str, Any],
         paramset_key: Any = None,
         paramset_key_or_link_address: Any = None,
+        retry: bool | None = None,
         **_kwargs: Any,
     ) -> None:
         """
@@ -107,15 +147,26 @@ class DeviceClient:
         read path — mirroring aiohomematic. Both are accepted; a plain
         ``MASTER``/``VALUES`` token goes to the data-point paramset, anything else
         is a peer channel address and routes to the LINK paramset.
+
+        ``retry`` and an overtaken write behave as in :meth:`set_value`; a
+        ``VALUES`` paramset with an ACTION parameter is sent at most once.
         """
         selector = paramset_key_or_link_address if paramset_key_or_link_address is not None else paramset_key
         if selector is None:
             raise ValueError("put_paramset requires paramset_key (or paramset_key_or_link_address)")
         token = _paramset_token(paramset_key=selector)
         if token in _PARAMSET_KEYS:
+            address, channel = _split_channel_address(channel_address=channel_address)
+            repeat = retry is not False
+            if token not in _ACTIONLESS_PARAMSET_KEYS:
+                repeat = self._may_repeat(address=address, channel=channel, parameters=values, retry=retry)
             try:
-                await self._datapoints.put_paramset(address=channel_address, paramset_key=token, values=values)
+                await self._datapoints.put_paramset(
+                    address=channel_address, paramset_key=token, values=values, retry=repeat
+                )
             except LoomSupersededError:
+                if self._is_entrance(address=address, channel=channel):
+                    raise
                 _LOGGER.debug("Write to the %s paramset of %s superseded by a newer one", token, channel_address)
             return
         await self._links.put_link_paramset(address=channel_address, peer=token, values=values)

@@ -6,10 +6,9 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
 
 from openccu_loom_client.daemon_info import Info
-from openccu_loom_client.operations._base import _OperationsBase
+from openccu_loom_client.operations._base import _OperationsBase, path_segment
 from openccu_loom_client.wire.rest import (
     AddonUpdateStatus,
     FeatureCatalog,
@@ -117,7 +116,7 @@ class SystemOperations(_OperationsBase):
         """Wire: ``POST /interfaces/{id}/reconnect``."""
         await self._transport.request(
             method="POST",
-            path=f"/interfaces/{interface_id}/reconnect",
+            path=f"/interfaces/{path_segment(interface_id)}/reconnect",
             allow_retry=False,
         )
 
@@ -269,7 +268,7 @@ class SystemOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/system/ccu/{quote(central, safe='')}/reboot",
+            path=f"/system/ccu/{path_segment(central)}/reboot",
             allow_retry=False,
         )
 
@@ -284,7 +283,7 @@ class SystemOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/system/ccu/{quote(central, safe='')}/poweroff",
+            path=f"/system/ccu/{path_segment(central)}/poweroff",
             allow_retry=False,
         )
 
@@ -299,7 +298,7 @@ class SystemOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/system/ccu/{quote(central, safe='')}/safe-mode",
+            path=f"/system/ccu/{path_segment(central)}/safe-mode",
             allow_retry=False,
         )
 
@@ -316,7 +315,7 @@ class SystemOperations(_OperationsBase):
         """
         await self._transport.request(
             method="POST",
-            path=f"/system/ccu/{quote(central, safe='')}/recovery-mode",
+            path=f"/system/ccu/{path_segment(central)}/recovery-mode",
             allow_retry=False,
         )
 
@@ -342,7 +341,7 @@ class SystemOperations(_OperationsBase):
         """
         await self._transport.request(
             method="PUT",
-            path=f"/system/ccu/{quote(central, safe='')}/position",
+            path=f"/system/ccu/{path_segment(central)}/position",
             json_body={"longitude": longitude, "latitude": latitude},
             allow_retry=True,
         )

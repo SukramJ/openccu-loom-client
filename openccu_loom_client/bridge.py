@@ -19,7 +19,8 @@ Kept separate from both store and bus so:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
 
 from openccu_loom_client.events import (
     AlarmCountdownEvent,
@@ -42,6 +43,16 @@ from openccu_loom_client.events import (
 if TYPE_CHECKING:
     from openccu_loom_client.events import EventBus, SubscriptionGroup
     from openccu_loom_client.store import LoomStore
+
+
+def _for_own_central(*, store: LoomStore, apply: Callable[..., None]) -> Callable[[Any], Awaitable[None]]:
+    """Return a handler that applies an event's payload unless it names another central."""
+
+    async def handler(event: Any) -> None:
+        if store.accepts_central(central=event.payload.central):
+            apply(payload=event.payload)
+
+    return handler
 
 
 def bind_ws_events_to_store(
@@ -73,6 +84,10 @@ def bind_ws_events_to_store(
     so the high-level client can tear them down with a single
     ``group.cancel()`` on close.
 
+    An event of another central of the same daemon leaves the store as it is.
+    The ``alarm.*`` payloads name no central: the alarm engine spans all of
+    them.
+
     The group is the caller's choice — typically one per LoomClient
     instance. This bridge wires the store-mutating events only; events
     that translate into HA-facing signals (e.g. the daemon's
@@ -82,42 +97,35 @@ def bind_ws_events_to_store(
     the bus), so it subscribes its own handler after this binding.
     """
 
-    async def on_value(event: DataPointValueChangedEvent) -> None:
-        store.apply_value_changed(payload=event.payload)
-
-    async def on_cdp_state(event: CustomDataPointStateChangedEvent) -> None:
-        store.apply_custom_data_point_state_changed(payload=event.payload)
-
-    async def on_created(event: DeviceCreatedEvent) -> None:
-        store.apply_device_created(payload=event.payload)
-
-    async def on_removed(event: DeviceRemovedEvent) -> None:
-        store.apply_device_removed(payload=event.payload)
-
-    async def on_availability(event: DeviceAvailabilityChangedEvent) -> None:
-        store.apply_device_availability_changed(payload=event.payload)
-
-    async def on_refreshed(event: DeviceRefreshedEvent) -> None:
-        store.apply_device_refreshed(payload=event.payload)
-
-    async def on_sysvar(event: SysvarChangedEvent) -> None:
-        store.apply_sysvar_changed(payload=event.payload)
-
-    async def on_program(event: ProgramExecutedEvent) -> None:
-        store.apply_program_executed(payload=event.payload)
-
-    async def on_program_changed(event: ProgramChangedEvent) -> None:
-        store.apply_program_changed(payload=event.payload)
-
-    group.subscribe(event_type=DataPointValueChangedEvent, handler=on_value)
-    group.subscribe(event_type=CustomDataPointStateChangedEvent, handler=on_cdp_state)
-    group.subscribe(event_type=DeviceCreatedEvent, handler=on_created)
-    group.subscribe(event_type=DeviceRemovedEvent, handler=on_removed)
-    group.subscribe(event_type=DeviceAvailabilityChangedEvent, handler=on_availability)
-    group.subscribe(event_type=DeviceRefreshedEvent, handler=on_refreshed)
-    group.subscribe(event_type=SysvarChangedEvent, handler=on_sysvar)
-    group.subscribe(event_type=ProgramExecutedEvent, handler=on_program)
-    group.subscribe(event_type=ProgramChangedEvent, handler=on_program_changed)
+    group.subscribe(
+        event_type=DataPointValueChangedEvent, handler=_for_own_central(store=store, apply=store.apply_value_changed)
+    )
+    group.subscribe(
+        event_type=CustomDataPointStateChangedEvent,
+        handler=_for_own_central(store=store, apply=store.apply_custom_data_point_state_changed),
+    )
+    group.subscribe(
+        event_type=DeviceCreatedEvent, handler=_for_own_central(store=store, apply=store.apply_device_created)
+    )
+    group.subscribe(
+        event_type=DeviceRemovedEvent, handler=_for_own_central(store=store, apply=store.apply_device_removed)
+    )
+    group.subscribe(
+        event_type=DeviceAvailabilityChangedEvent,
+        handler=_for_own_central(store=store, apply=store.apply_device_availability_changed),
+    )
+    group.subscribe(
+        event_type=DeviceRefreshedEvent, handler=_for_own_central(store=store, apply=store.apply_device_refreshed)
+    )
+    group.subscribe(
+        event_type=SysvarChangedEvent, handler=_for_own_central(store=store, apply=store.apply_sysvar_changed)
+    )
+    group.subscribe(
+        event_type=ProgramExecutedEvent, handler=_for_own_central(store=store, apply=store.apply_program_executed)
+    )
+    group.subscribe(
+        event_type=ProgramChangedEvent, handler=_for_own_central(store=store, apply=store.apply_program_changed)
+    )
     _bind_alarm_events(store=store, group=group)
 
 

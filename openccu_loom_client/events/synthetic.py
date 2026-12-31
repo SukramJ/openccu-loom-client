@@ -31,8 +31,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from openccu_loom_client.events.types import LoomEvent
-from openccu_loom_client.wire.rest import WsEnvelopeKind as Kind
+from openccu_loom_client.events.types import DeviceRemovedEvent, LoomEvent
+from openccu_loom_client.wire.rest import DeviceRemovedPayload, WsEnvelopeKind as Kind
 
 if TYPE_CHECKING:
     from openccu_loom_client.model import DataPoint, Device
@@ -192,6 +192,23 @@ def new_auth_failed_event(*, reason: str | None = None) -> AuthFailedEvent:
         topic=None,
         type=AuthFailedEvent.type_id,
         reason=reason,
+    )
+
+
+def new_device_removed_event(*, device_address: str, interface_id: str, central: str) -> DeviceRemovedEvent:
+    """
+    Construct a DeviceRemovedEvent for a removal the stream did not deliver.
+
+    The daemon announces a removal once. A client that was not connected then
+    finds out by comparing its model with a fresh snapshot.
+    """
+    return DeviceRemovedEvent(
+        seq=0,
+        kind=Kind.change,
+        ts=_now(),
+        topic=None,
+        type=DeviceRemovedEvent.type_id,
+        payload=DeviceRemovedPayload(central=central, interface_id=interface_id, device_address=device_address),
     )
 
 

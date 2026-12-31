@@ -139,7 +139,9 @@ as the record of why each change exists.
 Nothing here is open. Two design choices in it look like omissions and are not,
 so they are recorded rather than re-litigated: `available` stays True while the
 central is `Degraded` (a WS drop makes the store stale, not wrong, and flipping
-every entity unavailable on a five-second reconnect is worse than the staleness),
+every entity unavailable on a five-second reconnect is worse than the staleness;
+only an outage of five minutes makes locks, garage doors, alarm panels and
+smoke, water and gas detectors unavailable),
 and `wait_until_ready()` giving up is not an error (the bootstrap runs anyway and
 the daemon's resync re-bootstraps when the CCU arrives).
 
