@@ -1,3 +1,11 @@
+# Version 2026.12.20 (2026-12-31)
+
+- **Wire bindings of openccu-loom 0.130.0** (api 21.27.0, before 21.26.0). No
+  model changed.
+- `client.backup.upload_backup()` raises `LoomConflictError` when the daemon
+  already stores ten or more imported backups (openccu-loom ≥ 0.130.0). Delete
+  some to make room; the daemon removes none by itself.
+
 # Version 2026.12.19 (2026-12-30)
 
 - **Fix: the slats of a blind can be moved again**

@@ -74,8 +74,10 @@ class BackupOperations(_OperationsBase):
         ``firmware_version`` / ``product`` read from the archive, so the
         caller can compare them against the target CCU.
 
-        Raises the usual typed errors: 413 when the archive exceeds the
-        accepted size, 422 when it is not a CCU system backup (unreadable
+        Raises the usual typed errors: 409 (:class:`LoomConflictError`) while
+        ten or more uploaded archives are stored (daemon api ≥ 21.27.0; none
+        is removed by itself, so delete some first), 413 when the archive
+        exceeds the accepted size, 422 when it is not a CCU system backup (unreadable
         as a tar, or missing the configuration archive or its signature),
         503 when the daemon has no upload storage wired up. Requires
         daemon api ≥ 3.10.0.
