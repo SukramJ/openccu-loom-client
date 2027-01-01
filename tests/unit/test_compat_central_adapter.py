@@ -2312,6 +2312,49 @@ class TestCreateBackupAndDownload:
         async with asyncio.timeout(2):
             assert await central.create_backup_and_download() is None
 
+    @staticmethod
+    def _runs(mock_daemon: MockDaemon, *runs: dict[str, object]) -> None:
+        mock_daemon.post(f"{_BASE}/backups", payload={"id": "bk-5"}, status=202)
+        for run in runs:
+            status = int(run.get("status", 200))
+            mock_daemon.get(f"{_BASE}/backups/bk-5", status=status, payload={"id": "bk-5", "central": "home", **run})
+
+    async def test_a_daemon_that_reports_the_run_is_not_asked_for_its_list(self, connected, monkeypatch) -> None:
+        central, mock_daemon = connected
+        monkeypatch.setattr(adapter_module, "_CREATE_BACKUP_POLL_INTERVAL_S", 0.01)
+        entry = {"id": "bk-5", "central": "home", "bytes": 11, "created_at": "2026-08-17T00:00:00Z"}
+        self._runs(mock_daemon, {"state": "running"}, {"state": "succeeded", "backup": entry})
+        mock_daemon.get(f"{_BASE}/backups/bk-5/download", body=b"SBK-ARCHIVE", content_type="application/octet-stream")
+        mock_daemon.delete(f"{_BASE}/backups/bk-5", status=204)
+        assert await central.create_backup_and_download() is not None
+        assert not [r for r in mock_daemon.requests if r.method == "GET" and r.path == f"{_BASE}/backups"]
+
+    @pytest.mark.parametrize(
+        ("runs", "message"),
+        [
+            ([{"state": "failed", "error": "the CCU is busy"}], "the CCU is busy"),
+            ([{"state": "running"}, {"status": 404}], "lost backup bk-5"),
+        ],
+    )
+    async def test_a_run_that_ended_badly_is_not_waited_for(
+        self, connected, monkeypatch, caplog, runs: list[dict[str, object]], message: str
+    ) -> None:
+        """It was waited for until the whole limit had passed."""
+        central, mock_daemon = connected
+        monkeypatch.setattr(adapter_module, "_CREATE_BACKUP_POLL_INTERVAL_S", 0.01)
+        self._runs(mock_daemon, *runs)
+        async with asyncio.timeout(5):
+            assert await central.create_backup_and_download() is None
+        assert message in caplog.text
+
+    @pytest.mark.parametrize("status", [404, 405])
+    async def test_an_older_daemon_is_asked_for_its_list(self, connected, status: int) -> None:
+        central, mock_daemon = connected
+        self._backup(mock_daemon)
+        mock_daemon.get(f"{_BASE}/backups/bk-5", status=status)
+        mock_daemon.delete(f"{_BASE}/backups/bk-5", status=204)
+        assert await central.create_backup_and_download() is not None
+
     async def test_returns_none_when_the_trigger_yields_no_id(self, connected) -> None:
         central, mock_daemon = connected
         mock_daemon.post(f"{_BASE}/backups", payload={}, status=202)

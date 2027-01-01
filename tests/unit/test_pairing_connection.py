@@ -56,6 +56,8 @@ def _peer(
     queue = list(polls or [{"state": "pending"}])
 
     def handle(request: RawRequest) -> RawAnswer:
+        if request.path.endswith("/info"):
+            return RawAnswer(status=404)
         if request.method == "DELETE":
             return RawAnswer(status=204)
         if request.method == "POST":
@@ -115,7 +117,7 @@ class TestCertificate:
             for _ in range(5):
                 with pytest.raises(PairingFingerprintMismatchError):
                     await start(port=server.port, tls=True)
-        assert [r.method for r in server.requests] == ["POST", "DELETE"] * 5
+        assert [r.method for r in server.requests if not r.path.endswith("/info")] == ["POST", "DELETE"] * 5
 
     @both
     async def test_a_named_certificate_over_plain_http_aborts(self, start: Start) -> None:
@@ -200,7 +202,7 @@ class TestPolling:
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(1.5):
                     await session.wait()
-        assert len([r for r in server.requests if r.method == "GET"]) <= 2
+        assert len([r for r in server.requests if r.method == "GET" and not r.path.endswith("/info")]) <= 2
 
     @pytest.mark.parametrize("expires_in", [1, 10**9, 0])
     async def test_the_wait_ends_by_itself(

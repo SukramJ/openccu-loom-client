@@ -10,7 +10,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from openccu_loom_client import LoomPairingOffError, LoomTransportError, PairingFingerprintMismatchError, start_pairing
+from openccu_loom_client import (
+    Capability,
+    LoomPairingOffError,
+    LoomTransportError,
+    PairingFingerprintMismatchError,
+    PairingSession,
+    start_pairing,
+)
 from openccu_loom_client.pairing import derive_pairing_code
 
 if TYPE_CHECKING:
@@ -180,3 +187,95 @@ async def test_poll_and_withdraw_against_a_vanished_daemon_are_transport_errors(
         await session.wait()
     with pytest.raises(LoomTransportError):
         await session.withdraw()
+
+
+class TestConfirmation:
+    """The daemon revokes a token whose arrival was announced to be confirmed and is not."""
+
+    POLL = "/api/v1/pairing/req1"
+    CONFIRM = "/api/v1/pairing/req1/confirm"
+    APPROVED = {"state": "approved", "token": "tok-abc", "subject": "paired:app", "role": "operator"}
+
+    async def _start(self, mock_daemon: MockDaemon, *, listed: bool = True) -> PairingSession:
+        capabilities = [Capability.AUTH_PAIRING, *([Capability.PAIRING_CONFIRM] if listed else [])]
+        mock_daemon.get("/api/v1/info", payload={"api_version": "21.32.0", "capabilities": capabilities})
+        mock_daemon.post(
+            "/api/v1/pairing",
+            status=202,
+            payload={
+                "id": "req1",
+                "poll": "p",
+                "nonce": "aa" * 16,
+                "expires_in": 300,
+                "interval": 0,
+                "fingerprint": "",
+            },
+        )
+        return await start_pairing(app="app", role="operator", **_knobs(mock_daemon))
+
+    @staticmethod
+    def _ask(mock_daemon: MockDaemon) -> dict[str, object]:
+        return next(r.json() for r in mock_daemon.requests if r.path == "/api/v1/pairing")
+
+    def _confirmations(self, mock_daemon: MockDaemon) -> int:
+        return len([r for r in mock_daemon.requests if r.path == self.CONFIRM])
+
+    async def test_a_daemon_without_the_capability_is_asked_as_before(self, mock_daemon: MockDaemon) -> None:
+        """It would refuse the unknown field."""
+        session = await self._start(mock_daemon, listed=False)
+        mock_daemon.get(self.POLL, payload=self.APPROVED)
+        assert (await session.wait()).token == "tok-abc"
+        assert "confirm" not in self._ask(mock_daemon)
+        assert self._confirmations(mock_daemon) == 0
+
+    async def test_the_token_is_confirmed_before_the_caller_has_it(self, mock_daemon: MockDaemon) -> None:
+        session = await self._start(mock_daemon)
+        mock_daemon.get(self.POLL, payload=self.APPROVED)
+        mock_daemon.post(self.CONFIRM, status=503)
+        mock_daemon.post(self.CONFIRM, status=204)
+        result = await session.wait()
+        assert (result.state, result.token) == ("approved", "tok-abc")
+        assert self._ask(mock_daemon)["confirm"] is True
+        assert self._confirmations(mock_daemon) == 2
+        assert mock_daemon.requests[-1].headers["Authorization"] == "Pairing p"
+
+    async def test_a_lost_answer_is_asked_for_again(
+        self, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("openccu_loom_client.pairing._POLL_TIMEOUT_SECONDS", 0.2)
+        session = await self._start(mock_daemon)
+        mock_daemon.get(self.POLL, payload=self.APPROVED, delay=1.0)
+        mock_daemon.get(self.POLL, payload=self.APPROVED)
+        mock_daemon.post(self.CONFIRM, status=204)
+        assert (await session.wait()).token == "tok-abc"
+
+    async def test_a_daemon_that_stays_away_is_a_transport_error(self, mock_daemon: MockDaemon) -> None:
+        session = await self._start(mock_daemon)
+        session._base = "http://127.0.0.1:1/api/v1"
+        with pytest.raises(LoomTransportError):
+            await session.wait()
+
+    @pytest.mark.parametrize(("status", "state"), [(200, "approved"), (401, "expired")])
+    async def test_a_forgotten_request_leaves_the_answer_to_the_token(
+        self, mock_daemon: MockDaemon, status: int, state: str
+    ) -> None:
+        """404 is a revoked token, or a daemon that restarted and kept it."""
+        session = await self._start(mock_daemon)
+        mock_daemon.get(self.POLL, payload=self.APPROVED)
+        mock_daemon.post(self.CONFIRM, status=404)
+        mock_daemon.get("/api/v1/auth/me", status=status, payload={})
+        result = await session.wait()
+        assert result.state == state
+        assert (result.token is not None) == (state == "approved")
+        assert mock_daemon.requests[-1].headers["Authorization"] == "Bearer tok-abc"
+
+    async def test_a_token_that_cannot_be_confirmed_is_not_handed_out(
+        self, mock_daemon: MockDaemon, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("openccu_loom_client.pairing._CONFIRM_SECONDS", 0.05)
+        session = await self._start(mock_daemon)
+        mock_daemon.get(self.POLL, payload=self.APPROVED)
+        mock_daemon.post(self.CONFIRM, status=500)
+        with pytest.raises(LoomTransportError) as err:
+            await session.wait()
+        assert "tok-abc" not in str(err.value)

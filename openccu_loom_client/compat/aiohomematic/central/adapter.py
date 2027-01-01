@@ -44,6 +44,7 @@ import contextlib
 import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http import HTTPStatus
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -147,7 +148,14 @@ from openccu_loom_client.exceptions import (
 from openccu_loom_client.model import Program, Sysvar
 from openccu_loom_client.operations._base import first_error
 from openccu_loom_client.wire.enums import CentralState, DataPointCategory
-from openccu_loom_client.wire.rest import BackupEntry, CCUReport, CCUReportVariant, FeatureCatalog, SystemCCUEntry
+from openccu_loom_client.wire.rest import (
+    BackupEntry,
+    BackupRunState,
+    CCUReport,
+    CCUReportVariant,
+    FeatureCatalog,
+    SystemCCUEntry,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -191,8 +199,9 @@ _PREFLIGHT_CAPABILITIES: Final = (Capability.REST, Capability.PROBLEM_DETAILS)
 # discovering as silently stale entities.
 _LIFECYCLE_CAPABILITIES: Final = (*_PREFLIGHT_CAPABILITIES, Capability.WS_BROADCASTS)
 
-# create_backup_and_download: POST /backups answers with an id at once, the
-# archive appears in GET /backups when the CCU has produced it. The daemon gives
+# create_backup_and_download: POST /backups answers with an id at once, and
+# GET /backups/{id} tells how the run goes. Before daemon api 21.31.0 only the
+# archive's appearance in GET /backups did. The daemon gives
 # a run six minutes (``backupRunTimeout``, internal/central/adapter/stubs.go);
 # the limit here lies past that, and holds whatever the single polls take.
 _CREATE_BACKUP_POLL_INTERVAL_S: Final = 2.0
@@ -2818,11 +2827,10 @@ class LoomCentralAdapter:
         result, so this returns a :class:`BackupData` — not the daemon's raw
         trigger dict, which those consumers cannot read.
 
-        The daemon's ``POST /backups`` is asynchronous: it returns a job id and
-        the archive appears in ``GET /backups`` once the CCU has produced it.
-        This triggers the backup, waits for that id to surface, then downloads
-        the archive and deletes it from the daemon. Returns ``None`` if the
-        backup could not be created, did not complete within
+        The daemon's ``POST /backups`` is asynchronous: it returns a job id.
+        This triggers the backup, waits until the daemon has the archive, then
+        downloads it and deletes it from the daemon. Returns ``None`` if the
+        backup could not be created, failed, did not complete within
         :data:`_CREATE_BACKUP_LIMIT_S`, or failed to download; it then stays on
         the daemon, as does every backup this call did not trigger.
         """
@@ -2851,6 +2859,8 @@ class LoomCentralAdapter:
                 _CREATE_BACKUP_LIMIT_S,
             )
             return None
+        if entry is None:
+            return None
         try:
             content = await self._client.backup.download_backup(backup_id=backup_id)
         except Exception:  # noqa: BLE001 — a failed download is reported as None
@@ -2867,11 +2877,39 @@ class LoomCentralAdapter:
         await self._delete_downloaded_backup(backup_id=backup_id)
         return BackupData(filename=self._archive_filename(entry=entry), content=content)
 
-    async def _wait_for_backup(self, *, backup_id: str) -> BackupEntry:
-        """Poll the daemon's list until the archive is in it; the caller sets the limit."""
+    async def _wait_for_backup(self, *, backup_id: str) -> BackupEntry | None:
+        """
+        Wait until the daemon has the archive; the caller sets the limit.
+
+        Returns ``None`` for a run that failed or that the daemon lost. A
+        daemon that does not serve the run's state is asked for its list
+        instead, which cannot tell a failure from a run still going.
+        """
+        backup = self._client.backup
+        known = False
         while True:
             try:
-                for entry in await self._client.backup.list_backups():
+                run = await backup.get_backup_run(backup_id=backup_id)
+            except LoomHttpError as exc:
+                if exc.status in (HTTPStatus.NOT_FOUND, HTTPStatus.METHOD_NOT_ALLOWED):
+                    if not known:
+                        break
+                    _LOGGER.warning("create_backup: the daemon lost backup %s, it was probably restarted", backup_id)
+                    return None
+                _LOGGER.debug("create_backup: backup-run poll failed, retrying")
+            except Exception:  # noqa: BLE001 — a transient failure just retries
+                _LOGGER.debug("create_backup: backup-run poll failed, retrying")
+            else:
+                known = True
+                if run.state == BackupRunState.failed:
+                    _LOGGER.warning("create_backup: backup %s failed: %s", backup_id, run.error or "no reason given")
+                    return None
+                if run.backup is not None:
+                    return run.backup
+            await asyncio.sleep(_CREATE_BACKUP_POLL_INTERVAL_S)
+        while True:
+            try:
+                for entry in await backup.list_backups():
                     if entry.id == backup_id:
                         return entry
             except Exception:  # noqa: BLE001 — a transient list failure just retries
@@ -2882,8 +2920,8 @@ class LoomCentralAdapter:
         """
         Delete the archive this client had made and holds completely now.
 
-        Nothing else removes it: the daemon prunes only with a backup schedule
-        of its own. The download counts also when this fails.
+        Nothing else removes it: the daemon prunes only what its own schedule
+        took. The download counts also when this fails.
         """
         try:
             await self._client.backup.delete_backup(backup_id=backup_id)

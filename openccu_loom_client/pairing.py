@@ -8,7 +8,12 @@ Instead of copying a bearer token by hand, the client asks the daemon
 unauthenticated, both sides independently derive the same six-digit code,
 a human shows that code to the daemon's administrator, and the
 administrator approves by typing it into the daemon's tokens panel. The
-approved token arrives on the next poll — exactly once.
+approved token arrives on the next poll.
+
+A daemon from api 21.32.0 on lets a program announce that it confirms its
+token. This client does so by itself: a poll whose answer was lost is then
+repeated, and a token that never arrived is revoked by the daemon. An older
+daemon sends the token exactly once.
 
 The code is bound to the TLS certificate this client actually saw: it is
 six digits of ``SHA-256(nonce ‖ client_nonce ‖ fingerprint)``, where the
@@ -52,6 +57,7 @@ from urllib.parse import quote
 import aiohttp
 from pydantic import BaseModel, ValidationError
 
+from openccu_loom_client.capabilities import Capability
 from openccu_loom_client.config import (
     DEFAULT_BASE_PATH,
     DEFAULT_HTTP_PORT,
@@ -66,6 +72,7 @@ from openccu_loom_client.exceptions import (
     http_error_from_problem,
     parse_problem,
 )
+from openccu_loom_client.probe import probe_daemon
 from openccu_loom_client.transport.body import MAX_SMALL_BYTES, decode_json_or_none, read_answer
 from openccu_loom_client.wire.rest import PairingAnswer, PairingResult as WirePairingResult
 
@@ -96,6 +103,14 @@ _MAX_LIFETIME_SECONDS = 900.0
 # How long past the lifetime a decision can still be read: the daemon keeps a
 # decided request for at least a minute.
 _DECISION_GRACE_SECONDS = 60.0
+
+# How long to look for the daemon's capabilities before asking without them.
+_PROBE_SECONDS: Final = 5.0
+# How many polls in a row may get no answer when a lost one can be repeated.
+_MAX_LOST_POLLS: Final = 3
+# How long to try the confirmation. The daemon keeps an unconfirmed token for
+# at least a minute after it was first fetched.
+_CONFIRM_SECONDS = 60.0
 
 PAIRING_FINGERPRINT_MISMATCH: Final = (
     "pairing aborted: the certificate the daemon reports differs from the one this "
@@ -131,7 +146,7 @@ class PairingResult:
     """``approved``, ``rejected`` or ``expired``."""
 
     token: str | None = field(default=None, repr=False)
-    """The API token — set only when ``approved``, and delivered once."""
+    """The API token — set only when ``approved``."""
 
     subject: str | None = None
     """The name the daemon keeps the token under."""
@@ -265,6 +280,8 @@ class PairingSession:
     # The certificate every further connection must be served with; empty when
     # the certificate check or plain HTTP leaves nothing to hold on to.
     _only_fingerprint: bytes = field(repr=False)
+    # Whether the daemon was told that this client confirms its token.
+    _confirms: bool = field(default=False)
     _revealed: bool = field(default=False)
 
     def _connector(self) -> PeerConnector:
@@ -279,10 +296,12 @@ class PairingSession:
         Poll until the administrator decides or the request expires.
 
         Returns the terminal :class:`PairingResult`; ``state`` is
-        ``approved`` (with ``token``, delivered exactly once),
-        ``rejected`` or ``expired`` — the last one also when the daemon keeps
-        answering ``pending`` past the request's lifetime. Transport errors
-        raise, and so does an answer this client cannot read.
+        ``approved`` (with ``token``), ``rejected`` or ``expired`` — the last
+        one also when the daemon keeps answering ``pending`` past the request's
+        lifetime, or has revoked the token before it was confirmed. Transport
+        errors raise, and so does an answer this client cannot read. Towards a
+        daemon that takes a confirmation, a few lost answers in a row are asked
+        for again first, and the token is confirmed before this returns.
         """
         headers = {"Authorization": f"Pairing {self._poll_secret}"}
         timeout = aiohttp.ClientTimeout(total=_POLL_TIMEOUT_SECONDS)
@@ -293,13 +312,23 @@ class PairingSession:
         """Run the poll loop of :meth:`wait`."""
         loop = asyncio.get_running_loop()
         async with aiohttp.ClientSession(connector=self._connector(), timeout=client_timeout) as session:
+            lost = 0
             while not self._schedule.over:
                 params = {"wait": str(_LONG_POLL_SECONDS)}
                 if not self._revealed:
                     params["client_nonce"] = self._client_nonce.hex()
                 asked_at = loop.time()
-                async with session.get(self._url, params=params, headers=headers, allow_redirects=False) as resp:
-                    raw = await read_answer(resp=resp, url=self._url, max_bytes=MAX_SMALL_BYTES)
+                try:
+                    async with session.get(self._url, params=params, headers=headers, allow_redirects=False) as resp:
+                        raw = await read_answer(resp=resp, url=self._url, max_bytes=MAX_SMALL_BYTES)
+                except aiohttp.ClientError, TimeoutError:
+                    # The lost answer may have been the one with the token.
+                    lost += 1
+                    if not self._confirms or lost > _MAX_LOST_POLLS:
+                        raise
+                    await self._schedule.pause(since=loop.time())
+                    continue
+                lost = 0
                 payload = decode_json_or_none(raw=raw)
                 if resp.status != HTTPStatus.OK:
                     error = http_error_from_problem(
@@ -316,11 +345,51 @@ class PairingSession:
                 self._revealed = True
                 result = _parse(model=WirePairingResult, payload=payload, what="pairing poll")
                 if result.state != "pending":
+                    if (
+                        self._confirms
+                        and result.token
+                        and not await self._confirm(session=session, headers=headers, token=result.token)
+                    ):
+                        return PairingResult(state="expired")
                     return PairingResult(
                         state=result.state.value, token=result.token, subject=result.subject, role=result.role
                     )
                 await self._schedule.pause(since=asked_at)
         return PairingResult(state="expired")
+
+    async def _confirm(self, *, session: aiohttp.ClientSession, headers: dict[str, str], token: str) -> bool:
+        """
+        Tell the daemon that the token arrived; report whether the token is good.
+
+        Repeated until it is answered, because the daemon revokes a token that
+        is not confirmed. Raises :class:`LoomTransportError` when that fails:
+        the token would stop working a moment later.
+        """
+        loop = asyncio.get_running_loop()
+        give_up = loop.time() + _CONFIRM_SECONDS
+        url = f"{self._url}/confirm"
+        while True:
+            with contextlib.suppress(aiohttp.ClientError, TimeoutError):
+                async with session.post(url, headers=headers, allow_redirects=False) as resp:
+                    await read_answer(resp=resp, url=url, max_bytes=MAX_SMALL_BYTES)
+                if resp.status == HTTPStatus.NO_CONTENT:
+                    return True
+                if resp.status == HTTPStatus.NOT_FOUND:
+                    # Revoked, or the daemon restarted: that forgets the request
+                    # and keeps the token. Only the token itself can tell.
+                    me = f"{self._base}/auth/me"
+                    async with session.get(
+                        me, headers={"Authorization": f"Bearer {token}"}, allow_redirects=False
+                    ) as resp:
+                        await read_answer(resp=resp, url=me, max_bytes=MAX_SMALL_BYTES)
+                    if resp.status == HTTPStatus.UNAUTHORIZED:
+                        return False
+                    if resp.status == HTTPStatus.OK:
+                        return True
+            if loop.time() + self._schedule.gap >= give_up:
+                msg = "the daemon did not take the confirmation of the paired token; pair again"
+                raise LoomTransportError(msg)
+            await asyncio.sleep(self._schedule.gap)
 
     async def withdraw(self) -> None:
         """Give the request up; the admin card drops it immediately."""
@@ -372,6 +441,21 @@ def _as_transport_error(*, what: str, base: str) -> Iterator[None]:
         raise LoomTransportError(msg) from exc
 
 
+async def _takes_confirmation(*, host: str, port: int | None, tls: bool, verify_tls: bool, base_path: str) -> bool:
+    """
+    Report whether the daemon lists :attr:`Capability.PAIRING_CONFIRM`.
+
+    An older daemon refuses the announcement as an unknown field, so it has to
+    be known beforehand. Any failure here counts as no: the request that
+    follows says itself what is wrong.
+    """
+    with contextlib.suppress(BaseLoomException, TimeoutError):
+        async with asyncio.timeout(_PROBE_SECONDS):
+            probe = await probe_daemon(host=host, port=port, tls=tls, verify_tls=verify_tls, base_path=base_path)
+        return Capability.PAIRING_CONFIRM in probe.capabilities
+    return False
+
+
 async def start_pairing(
     *,
     host: str,
@@ -402,7 +486,8 @@ async def start_pairing(
     base = build_base_url(scheme="https" if tls else "http", host=host, port=resolved_port, path=base_path)
     client_nonce = secrets.token_bytes(32)
     commit = hashlib.sha256(client_nonce).hexdigest()
-    ask = {
+    confirms = await _takes_confirmation(host=host, port=port, tls=tls, verify_tls=verify_tls, base_path=base_path)
+    ask: dict[str, Any] = {
         "app": app,
         "app_version": app_version,
         "instance": instance,
@@ -411,6 +496,8 @@ async def start_pairing(
         "purpose": purpose,
         "commit": commit,
     }
+    if confirms:
+        ask["confirm"] = True
     url = f"{base}/pairing"
     timeout = aiohttp.ClientTimeout(total=DEFAULT_REQUEST_TIMEOUT_SECONDS)
     connector = PeerConnector(verify_tls=verify_tls)
@@ -452,6 +539,7 @@ async def start_pairing(
         _client_nonce=client_nonce,
         _schedule=PollSchedule.start(expires_in=answer.expires_in, interval=answer.interval),
         _only_fingerprint=b"" if verify_tls else seen,
+        _confirms=confirms,
     )
     try:
         # A daemon names no certificate only when it serves plain HTTP; TLS on

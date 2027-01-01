@@ -492,6 +492,10 @@ class PairingAsk(BaseModel):
     commit: str = Field(
         ..., description="Hex SHA-256 of the client's random nonce (≥16 bytes), revealed with the first poll."
     )
+    confirm: bool | None = Field(
+        None,
+        description="The program will call `POST /pairing/{id}/confirm` once it has the token; an unconfirmed token is revoked. Send it only to a daemon that lists `pairing.confirm.v1`. An older one refuses it as an unknown field.",
+    )
 
 
 class PairingAnswer(BaseModel):
@@ -519,7 +523,8 @@ class State(_TolerantStrEnum):
 class PairingResult(BaseModel):
     state: State
     token: str | None = Field(
-        None, description="The minted API token; present exactly once, on the poll that first sees the approval."
+        None,
+        description="The minted API token. Present on the first poll that sees the approval, and on later ones until it is confirmed when the program announced `confirm`.",
     )
     subject: str | None = None
     role: str | None = None
@@ -3164,6 +3169,29 @@ class BackupEntry(BaseModel):
         None,
         description="The archive's name in the CCU's own convention, `<hostname>-<CCU firmware version>-<YYYY-MM-DD-HHMM>.sbk`, recorded when the archive was taken. This is what the download is served as; show or store this rather than rebuilding a name, because the id is a storage key and carries no firmware version. Absent for archives taken before this field existed, or when the CCU had not reported its system information yet — fall back to `<id>.sbk`.",
     )
+    scheduled: bool | None = Field(
+        None,
+        description="The scheduled job took this backup. `backup.keep_last` counts and deletes only these; every other one stays until somebody deletes it. Absent means false, also for every archive taken before this field existed.",
+    )
+
+
+class BackupRunState(_TolerantStrEnum):
+    running = "running"
+    succeeded = "succeeded"
+    failed = "failed"
+
+
+class BackupRun(BaseModel):
+    id: str
+    central: str
+    state: BackupRunState
+    error: str | None = Field(None, description="Why a failed run failed.")
+    started_at: AwareDatetime | None = Field(
+        None,
+        description="Absent, like `finished_at`, for an archive that is not one of the runs the daemon still remembers.",
+    )
+    finished_at: AwareDatetime | None = None
+    backup: BackupEntry | None = None
 
 
 class BackupStorageInfo(BaseModel):
@@ -4737,6 +4765,11 @@ class SurfaceLevelOriginKind(_TolerantStrEnum):
     profile = "profile"
 
 
+class SurfaceVersionState(_TolerantStrEnum):
+    complete = "complete"
+    preview = "preview"
+
+
 class SurfaceReasonCode(_TolerantStrEnum):
     custom = "custom"
     extension_not_enabled = "extension-not-enabled"
@@ -4748,6 +4781,8 @@ class SurfaceReasonCode(_TolerantStrEnum):
     profile_remove = "profile-remove"
     profile_warn = "profile-warn"
     mandatory_at_pin = "mandatory-at-pin"
+    absent_at_version = "absent-at-version"
+    withheld_at_version = "withheld-at-version"
 
 
 class SurfaceReasonOverruled(_TolerantStrEnum):
@@ -4831,6 +4866,10 @@ class ClusterAttribute(BaseModel):
     status: int | None = Field(
         None,
         description="The IM status the attribute was answered with; absent on success. The node family sets it, without a `value`, for an attribute its read path failed (0.5.0).",
+    )
+    secret: bool | None = Field(
+        None,
+        description="The value is or holds a key, passcode or credential by the model: not to be shown. Absent otherwise. The controller family sets it.",
     )
 
 
@@ -5116,7 +5155,7 @@ class Info(BaseModel):
     )
     capabilities: list_aliased[str] = Field(
         ...,
-        description="Runtime feature set. Always-on entries:\n`rest.v1`, `ws.broadcasts.v1`, `errors.problem_details.v1`,\n`projection.v1` (`GET /devices/{addr}/projection` answers how\na device stands on the north-bound planes),\n`central.features.v1` (each central reports what it offers in\n`features` on `GET /system/ccu`, and an operation a central\ndoes not offer answers the `feature_unavailable` problem),\n`south.openccu_lite.v1` (a central can be an openccu-lite\nsystem: `system_type: openccu-lite`), `cdp.bounded_on.v1`\n(every custom-data-point switch-on that can be bounded takes\nthe duration in the same command as `seconds`: switch\n`turn_on_for`, valve `open`, light `turn_on` and `set_level`),\n`cdp.transition.v1` (every transition is taken in seconds as\n`transition`: a light whose capabilities report `transition`\non `turn_on` and `set_level`, the switch-off included — one\nthat reports false refuses it — and the sound player's\n`turn_on`).\nConditional entries surface only when configured:\n`mqtt.discovery.v1`, `mqtt.raw.v1`, `matter.bridge.v1`,\n`auth.oidc.v1`, `auth.ccu.v1`, `auth.basic.v1`,\n`auth.bearer.v1`, `auth.pairing.v1`, `auth.occulite_token.v1`,\n`auth.occulite_sso.v1`, `auth.ha_ingress.v1`,\n`webhook.inbound.v1`,\n`admin.persistence.v1`, `measurements.v1`,\n`mcp.v1`, `mcp.write.v1`, `system.restart.supervised.v1`,\n`addon_self_update`, `alarm.v1` (the `/alarm` surface is\nmounted — absent, the alarm subsystem is off and every\n`/alarm` route answers 404).\n\nThe `auth.*` tokens are the login paths this daemon accepts:\n`auth.basic.v1` (HTTP Basic with a daemon user),\n`auth.bearer.v1` (a daemon API token as `Authorization:\nBearer`), `auth.pairing.v1` (`POST /pairing` mints such a\ntoken after an administrator confirms), `auth.oidc.v1`,\n`auth.ccu.v1` (a CCU account, delegated),\n`auth.occulite_token.v1` (an openccu-lite box API token that\nthe box's gate accepted in front of `deployment.ingress_path`),\n`auth.occulite_sso.v1` (a box-shell session through the same\ngate) and `auth.ha_ingress.v1` (Home Assistant Ingress\nrequests from the Supervisor). A client offers a person only\nthe paths listed here.\n\n`mcp.write.v1` implies `mcp.v1`; `addon_self_update` predates\nthe `<area>.<feature>.v<n>` convention and keeps its spelling\nbecause renaming a token a client already matches on is a\nbreaking change.\n\nA token means the daemon is CONFIGURED for that capability,\nnot that the subsystem is working at this instant. It answers\n\"may I use this path at all\", which is what a client needs to\nbuild its feature set; a broker that is briefly unreachable is\nnot a missing capability, and a token that came and went with\nconnectivity would force every client to re-derive its\nsurface on each poll. For what is running right now, read\n`/health`, whose components report liveness.\n\nOpen-ended on purpose: the daemon may advertise additional\ncapabilities (e.g. `system.restart.supervised.v1`, `mcp.v1`)\nas features are added. Clients MUST treat this as a forward-\ncompatible string set and ignore values they do not recognise\n— never reject an `Info` payload because of an unknown entry.\n",
+        description="Runtime feature set. Always-on entries:\n`rest.v1`, `ws.broadcasts.v1`, `errors.problem_details.v1`,\n`projection.v1` (`GET /devices/{addr}/projection` answers how\na device stands on the north-bound planes),\n`central.features.v1` (each central reports what it offers in\n`features` on `GET /system/ccu`, and an operation a central\ndoes not offer answers the `feature_unavailable` problem),\n`south.openccu_lite.v1` (a central can be an openccu-lite\nsystem: `system_type: openccu-lite`), `cdp.bounded_on.v1`\n(every custom-data-point switch-on that can be bounded takes\nthe duration in the same command as `seconds`: switch\n`turn_on_for`, valve `open`, light `turn_on` and `set_level`),\n`cdp.transition.v1` (every transition is taken in seconds as\n`transition`: a light whose capabilities report `transition`\non `turn_on` and `set_level`, the switch-off included — one\nthat reports false refuses it — and the sound player's\n`turn_on`).\nConditional entries surface only when configured:\n`mqtt.discovery.v1`, `mqtt.raw.v1`, `matter.bridge.v1`,\n`auth.oidc.v1`, `auth.ccu.v1`, `auth.basic.v1`,\n`auth.bearer.v1`, `auth.pairing.v1`, `auth.occulite_token.v1`,\n`auth.occulite_sso.v1`, `auth.ha_ingress.v1`,\n`webhook.inbound.v1`,\n`pairing.confirm.v1` (with `auth.pairing.v1`: a program that\npairs can announce `confirm` and confirm its token),\n`admin.persistence.v1`, `measurements.v1`,\n`mcp.v1`, `mcp.write.v1`, `system.restart.supervised.v1`,\n`addon_self_update`, `alarm.v1` (the `/alarm` surface is\nmounted — absent, the alarm subsystem is off and every\n`/alarm` route answers 404).\n\nThe `auth.*` tokens are the login paths this daemon accepts:\n`auth.basic.v1` (HTTP Basic with a daemon user),\n`auth.bearer.v1` (a daemon API token as `Authorization:\nBearer`), `auth.pairing.v1` (`POST /pairing` mints such a\ntoken after an administrator confirms), `auth.oidc.v1`,\n`auth.ccu.v1` (a CCU account, delegated),\n`auth.occulite_token.v1` (an openccu-lite box API token that\nthe box's gate accepted in front of `deployment.ingress_path`),\n`auth.occulite_sso.v1` (a box-shell session through the same\ngate) and `auth.ha_ingress.v1` (Home Assistant Ingress\nrequests from the Supervisor). A client offers a person only\nthe paths listed here.\n\n`mcp.write.v1` implies `mcp.v1`; `addon_self_update` predates\nthe `<area>.<feature>.v<n>` convention and keeps its spelling\nbecause renaming a token a client already matches on is a\nbreaking change.\n\nA token means the daemon is CONFIGURED for that capability,\nnot that the subsystem is working at this instant. It answers\n\"may I use this path at all\", which is what a client needs to\nbuild its feature set; a broker that is briefly unreachable is\nnot a missing capability, and a token that came and went with\nconnectivity would force every client to re-derive its\nsurface on each poll. For what is running right now, read\n`/health`, whose components report liveness.\n\nOpen-ended on purpose: the daemon may advertise additional\ncapabilities (e.g. `system.restart.supervised.v1`, `mcp.v1`)\nas features are added. Clients MUST treat this as a forward-\ncompatible string set and ignore values they do not recognise\n— never reject an `Info` payload because of an unknown entry.\n",
     )
 
 
@@ -6140,7 +6179,7 @@ class SurfaceReason(BaseModel):
     code: SurfaceReasonCode | None = None
     detail: str | None = Field(
         None,
-        description='What the code names: a host policy\'s own text ("custom"), the register row ("extension-not-enabled"), the level ("absent-at-level", "withheld"), "<profile>: <reason> (<source>)" ("profile-remove"), the matching rules ("profile-warn"), the overruled reason\'s detail ("mandatory-at-pin").',
+        description='What the code names: a host policy\'s own text ("custom"), the register row ("extension-not-enabled"), the level ("absent-at-level", "withheld"), the Matter version ("absent-at-version"), why the module does not serve the feature ("withheld-at-version"), "<profile>: <reason> (<source>)" ("profile-remove"), the matching rules ("profile-warn"), the overruled reason\'s detail ("mandatory-at-pin").',
     )
     overruled: SurfaceReasonOverruled | None = None
 
@@ -6427,11 +6466,11 @@ class Status5(BaseModel):
     state: NodeState | None = None
     pending_reason: str | None = Field(
         None,
-        description="Why the node is pending, in the host's language (0.23.0, the pending `NodeSwitch`'s reason); absent unless `state` is pending, and when the host names no reason.",
+        description="Why the node is pending, in the host's language (0.23.0, the pending `NodeSwitch`'s reason); absent unless `state` is pending, when the host names no reason, and for a request without admin rights.",
     )
     pending_report: str | None = Field(
         None,
-        description="(0.26.0) The diagnostic report that explains why the node is pending (a failed start's, say; the pending `NodeSwitch`'s `NodePending.ReportID`), one `GET /node/diagnostic-reports/{report}` serves from the host's report source while the node is pending; absent unless `state` is pending and the host names one.",
+        description="(0.26.0) The diagnostic report that explains why the node is pending (a failed start's, say; the pending `NodeSwitch`'s `NodePending.ReportID`), one `GET /node/diagnostic-reports/{report}` serves from the host's report source while the node is pending; absent unless `state` is pending and the host names one, and for a request without admin rights, which the report routes refuse.",
         pattern="^[A-Za-z0-9_-]{1,64}$",
     )
     pending_since: AwareDatetime | None = Field(
@@ -6658,6 +6697,14 @@ class SurfaceReport(BaseModel):
     level_origin: SurfaceLevelOrigin
     policies: str = Field(..., description="The digest of the policies, 64 hex digits.")
     profiles: list_aliased[str] = Field(..., description="The selected controller profiles, sorted.")
+    version: str | None = Field(
+        None,
+        description='The Matter version the node is built at, "1.6"; empty when its policies name none. Absent from a daemon older than API 21.30.0.',
+    )
+    version_state: SurfaceVersionState | None = Field(
+        None,
+        description="Whether go-fabric serves that version completely or as a preview; null without a version. Absent from a daemon older than API 21.30.0.",
+    )
     withheld: list_aliased[SurfaceElement] = Field(
         ..., description="The elements the level policy withheld an endpoint for."
     )
