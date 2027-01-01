@@ -5,10 +5,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Any, Final
+
+from pydantic import ValidationError
 
 from openccu_loom_client.daemon_info import Info
-from openccu_loom_client.operations._base import _OperationsBase, path_segment
+from openccu_loom_client.exceptions import LoomIncompatibleVersionError
+from openccu_loom_client.operations._base import _OperationsBase, first_error, path_segment
 from openccu_loom_client.wire.rest import (
     AddonUpdateStatus,
     FeatureCatalog,
@@ -22,6 +26,74 @@ from openccu_loom_client.wire.rest import (
     SystemCCUEntry,
     SystemUpdateEntry,
 )
+
+_LOGGER: Final = logging.getLogger(__name__)
+
+# The lists of a snapshot whose items stand on their own. An item of any other
+# list (a value list, say) has a meaning by its position and is never left out.
+_SNAPSHOT_LISTS: Final = frozenset(
+    {
+        "devices",
+        "programs",
+        "sysvars",
+        "rooms",
+        "functions",
+        "interfaces",
+        "device_channels",
+        "channels",
+        "data_points",
+    }
+)
+
+
+def _usable_snapshot(*, payload: Any) -> Snapshot:
+    """
+    Return the snapshot without the items that do not validate.
+
+    One unreadable data point costs that data point, not the model of the whole
+    CCU. When no device is left, the daemon is not one this version can read:
+    that is :class:`LoomIncompatibleVersionError`. Anything unreadable outside
+    an item raises the :class:`pydantic.ValidationError` as it is.
+    """
+    try:
+        return Snapshot.model_validate(payload)
+    except ValidationError as err:
+        unusable: dict[int, tuple[list[Any], set[int]]] = {}
+        for error in err.errors(include_url=False, include_context=False, include_input=False):
+            if (found := _item_of(payload=payload, loc=error["loc"])) is None:
+                raise
+            items, index = found
+            unusable.setdefault(id(items), (items, set()))[1].add(index)
+        reason = first_error(err=err)
+    had_devices = bool(payload["devices"])
+    for items, indexes in unusable.values():
+        items[:] = [item for index, item in enumerate(items) if index not in indexes]
+    if had_devices and not payload["devices"]:
+        msg = f"no device of the daemon's snapshot can be read by this version of the client: {reason}"
+        raise LoomIncompatibleVersionError(msg)
+    _LOGGER.warning(
+        "%d item(s) of the snapshot cannot be read and are left out, the first: %s",
+        sum(len(indexes) for _, indexes in unusable.values()),
+        reason,
+    )
+    return Snapshot.model_validate(payload)
+
+
+def _item_of(*, payload: Any, loc: tuple[int | str, ...]) -> tuple[list[Any], int] | None:
+    """Return the innermost list and index of a snapshot item that ``loc`` lies in."""
+    found: tuple[list[Any], int] | None = None
+    node: Any = payload
+    name: str | None = None
+    for part in loc:
+        if isinstance(part, int) and isinstance(node, list) and part < len(node):
+            if name in _SNAPSHOT_LISTS:
+                found = (node, part)
+            node, name = node[part], None
+        elif isinstance(part, str) and isinstance(node, dict) and part in node:
+            node, name = node[part], part
+        else:
+            break
+    return found
 
 
 class SystemOperations(_OperationsBase):
@@ -104,7 +176,7 @@ class SystemOperations(_OperationsBase):
         if central:
             params["central"] = central
         payload = await self._transport.request(method="GET", path="/snapshot", params=params or None)
-        return Snapshot.model_validate(payload)
+        return _usable_snapshot(payload=payload)
 
     # ---- interfaces ----
 

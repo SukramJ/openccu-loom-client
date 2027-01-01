@@ -25,7 +25,7 @@ import pytest
 from openccu_loom_client import BearerAuth, LoomClient, LoomConfig, client as client_module
 from openccu_loom_client.events import AlarmPanelChangedEvent, DeviceCreatedEvent, DeviceRemovedEvent
 from openccu_loom_client.events.types import event_from_envelope
-from openccu_loom_client.exceptions import BaseLoomException, LoomAlarmZonesError
+from openccu_loom_client.exceptions import BaseLoomException, LoomAlarmZonesError, LoomNotFoundError
 from openccu_loom_client.wire.rest import WsEnvelopeKind as Kind
 from openccu_loom_client.wire.ws import AlarmPanelChangedPayload, DeviceCreatedPayload, WsEnvelope
 from tests.unit.test_client_bootstrap import _DATA_POINTS, _DEVICE_DETAIL, _INFO, _SNAPSHOT
@@ -558,3 +558,17 @@ async def test_close_ends_everything(daemon: _Daemon, client: LoomClient) -> Non
     await asyncio.sleep(0.1)
     assert daemon.requests["/snapshot"] == count
     assert client._rebootstrap_task is None
+
+
+async def test_panels_leave_with_the_alarm_subsystem(daemon: _Daemon, client: LoomClient) -> None:
+    """A daemon that comes back without its alarm subsystem leaves no panel showing its last state."""
+    await client.subscribe_events()
+    await client.bootstrap()
+    assert _state(client) is not None
+
+    async def _no_surface() -> Any:
+        raise LoomNotFoundError(status=404, problem=None, raw_body="", method="GET", url="/alarm/panels")
+
+    client.alarm.list_panels = _no_surface  # type: ignore[method-assign]
+    await client.bootstrap()
+    assert not client.store.alarm_panels

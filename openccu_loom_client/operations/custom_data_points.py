@@ -24,7 +24,10 @@ class CustomDataPointsOperations(_OperationsBase):
     async def list_for_device(self, *, address: str) -> list[CustomDPSummary]:
         """Wire: ``GET /devices/{addr}/cdps``."""
         return await self._request_list(
-            method="GET", path=f"/devices/{path_segment(address)}/cdps", model=CustomDPSummary
+            method="GET",
+            path=f"/devices/{path_segment(address)}/cdps",
+            model=CustomDPSummary,
+            skip_unusable=True,
         )
 
     async def get(self, *, address: str, name: str) -> CustomDPDetail:

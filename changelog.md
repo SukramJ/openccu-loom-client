@@ -1,3 +1,16 @@
+# Version 2027.1.0 (unreleased)
+
+Update of the daemon, and a daemon that was not ready at the start:
+
+- Backup, system update and the kind of CCU follow the daemon also when the
+  entry in Home Assistant has another name than the CCU has in the daemon.
+- Sensors of the interfaces, install mode, security and the add-on update that
+  could not be read at the start appear later, without a reload.
+- One device or data point this version cannot read no longer prevents the
+  start; it is left out and named in the log. A daemon none of whose devices can
+  be read (before 0.68.0) is reported as incompatible.
+- Alarm panels disappear when the daemon returns without its alarm subsystem.
+
 # Version 2026.12.21 (2026-12-31)
 
 Behaviour that changes for users of Home Assistant:

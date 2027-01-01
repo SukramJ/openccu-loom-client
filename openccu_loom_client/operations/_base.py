@@ -8,11 +8,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http import HTTPStatus
+import logging
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from openccu_loom_client.exceptions import (
     LoomConflictError,
@@ -23,6 +24,8 @@ from openccu_loom_client.exceptions import (
 
 if TYPE_CHECKING:
     from openccu_loom_client.transport.http import HttpTransport
+
+_LOGGER: Final = logging.getLogger(__name__)
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
@@ -58,6 +61,12 @@ def path_segment(value: str | int, /) -> str:
 # the same status and problem type and the title "Superseded by a newer write"
 # (``internal/north/rest/handlers/write.go``).
 _IN_FLIGHT_TITLE: Final = "Request already in flight"
+
+
+def first_error(*, err: ValidationError) -> str:
+    """Return where a payload first failed validation and why, without the value."""
+    details = err.errors(include_url=False, include_context=False, include_input=False)[0]
+    return f"{'.'.join(str(part) for part in details['loc'])}: {details['msg']}"[:200]
 
 
 def once_headers() -> dict[str, str]:
@@ -120,6 +129,7 @@ class _OperationsBase:
         params: dict[str, Any] | None = None,
         json_body: Any | None = None,
         allow_retry: bool | None = None,
+        skip_unusable: bool = False,
     ) -> list[_ModelT]:
         """
         Run a request whose body is a JSON array and validate each item.
@@ -128,12 +138,24 @@ class _OperationsBase:
         for an empty collection then yields ``[]`` instead of crashing — the
         B7 fragility class) and the per-item ``model_validate`` the operation
         modules repeat ~20×.
+
+        ``skip_unusable`` leaves out an item that does not validate instead of
+        failing the whole list. Only for a caller that does not take a missing
+        item for a deleted one.
         """
         payload = await self._transport.request(
             method=method, path=path, params=params, json_body=json_body, allow_retry=allow_retry
         )
         items = payload if isinstance(payload, list) else []
-        return [model.model_validate(item) for item in items]
+        if not skip_unusable:
+            return [model.model_validate(item) for item in items]
+        usable: list[_ModelT] = []
+        for item in items:
+            try:
+                usable.append(model.model_validate(item))
+            except ValidationError as err:
+                _LOGGER.warning("%s: one %s left out, %s", path, model.__name__, first_error(err=err))
+        return usable
 
     @staticmethod
     def _to_json_body(model: BaseModel) -> Any:

@@ -2444,6 +2444,8 @@ class TestRebootstrapKeepsIdentity:
         # the announcement are what is under test.
         monkeypatch.setattr(adapter, "_bootstrap_hub_catalogue", _noop)
         monkeypatch.setattr(adapter, "_bootstrap_custom_data_points", _noop)
+        monkeypatch.setattr(adapter.client_coordinator, "refresh", _noop)
+        monkeypatch.setattr(adapter, "_refresh_system_information", _noop)
         monkeypatch.setattr(adapter.hub_coordinator, "fetch_hub_singleton_data", _noop)
         monkeypatch.setattr(adapter._held_devices, "sync", _noop)
         monkeypatch.setattr(adapter._diagnoses, "sync", _noop)
@@ -2578,6 +2580,8 @@ class TestRebootstrapKeepsIdentity:
 
         monkeypatch.setattr(adapter, "_bootstrap_hub_catalogue", _noop)
         monkeypatch.setattr(adapter, "_bootstrap_custom_data_points", _noop)
+        monkeypatch.setattr(adapter.client_coordinator, "refresh", _noop)
+        monkeypatch.setattr(adapter, "_refresh_system_information", _noop)
         monkeypatch.setattr(adapter.hub_coordinator, "fetch_hub_singleton_data", _noop)
         monkeypatch.setattr(adapter._held_devices, "sync", _noop)
         monkeypatch.setattr(adapter._diagnoses, "sync", _noop)

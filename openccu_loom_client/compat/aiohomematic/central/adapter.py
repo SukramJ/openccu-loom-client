@@ -48,6 +48,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from pydantic import ValidationError
+
 from openccu_loom_client.capabilities import Capability
 from openccu_loom_client.compat.aiohomematic._upstream import (
     AlarmMessageData,
@@ -129,8 +131,15 @@ from openccu_loom_client.events import (
     HubInboxChangedEvent as LoomHubInboxChangedEvent,
     new_connection_state_changed_event,
 )
-from openccu_loom_client.exceptions import BaseLoomException, LoomForbiddenError, LoomHttpError, LoomNotFoundError
+from openccu_loom_client.exceptions import (
+    BaseLoomException,
+    LoomForbiddenError,
+    LoomHttpError,
+    LoomIncompatibleVersionError,
+    LoomNotFoundError,
+)
 from openccu_loom_client.model import Program, Sysvar
+from openccu_loom_client.operations._base import first_error
 from openccu_loom_client.wire.enums import CentralState, DataPointCategory
 from openccu_loom_client.wire.rest import BackupEntry, CCUReport, CCUReportVariant, FeatureCatalog, SystemCCUEntry
 
@@ -1704,12 +1713,10 @@ class LoomCentralAdapter:
             await self._diagnoses.sync()
             # What this central offers (backup, system update) changes when its
             # first bring-up resolves the system or the daemon's credential
-            # gains or loses a scope. Keyed by central name, so another
-            # central's broadcast never reaches the handler.
+            # gains or loses a scope. Not keyed: the broadcast names the
+            # central as the daemon does, which need not be this central's name.
             self._refresh_group.subscribe(
-                event_type=LoomCentralFeaturesChangedEvent,
-                handler=self._on_central_features_changed,
-                event_key=self._name,
+                event_type=LoomCentralFeaturesChangedEvent, handler=self._on_central_features_changed
             )
             # Announce every data point (generic + custom) in one batch *after*
             # the custom DPs are attached, so HA's platforms spawn entities for
@@ -1736,12 +1743,17 @@ class LoomCentralAdapter:
                 # nothing announces it: start the grace period and the outage
                 # clock here.
                 await self._on_connection_state_changed(new_connection_state_changed_event(connected=False))
-        except Exception:
-            # A failure partway through start() would otherwise orphan the
+        except BaseException as err:
+            # A failure or a cancellation partway through start() would otherwise orphan the
             # HTTP session, the WS reader + dispatch tasks, and the reconcile
             # loop — they accumulate across HA setup retries. stop() is
             # idempotent and None-safe, so it cleans up whatever was created.
             await self.stop()
+            if isinstance(err, ValidationError):
+                # An answer this build cannot read does not get better by
+                # asking again; the daemon or this package has to be updated.
+                msg = f"the daemon's answer does not fit this version of the client: {first_error(err=err)}"
+                raise LoomIncompatibleVersionError(msg) from err
             raise
 
     async def _bootstrap_model(self) -> None:
@@ -1788,6 +1800,10 @@ class LoomCentralAdapter:
         _LOGGER.info("central %s: store re-bootstrapped — rebuilding the compat model", self._name)
         # The lost replay may have held an interface's connection change.
         self._client.store.clear_forced_availability()
+        # The daemon may be another build now, or have reached its CCU only
+        # after the start: what it offers and its interfaces are read again.
+        self._schedule_system_information_refresh()
+        await self.client_coordinator.refresh()
         await self._bootstrap_hub_catalogue()
         await self.hub_coordinator.fetch_hub_singleton_data()
         await self._bootstrap_custom_data_points()
@@ -1990,12 +2006,17 @@ class LoomCentralAdapter:
         Schedule a re-read of this central's system information.
 
         Returns immediately for the same reason as the latch handler: the wire
-        bus fans out sequentially, and the re-read is several REST calls. The
-        event_key filter already drops other centrals' broadcasts; the name
-        check keeps that true for a caller subscribing without the filter.
+        bus fans out sequentially, and the re-read is several REST calls.
+        Another central's broadcast is dropped.
         """
-        if event.payload.central != self._name:
+        if event.payload.central != self._name and not self._held_devices.matches_central(
+            central=event.payload.central
+        ):
             return
+        self._schedule_system_information_refresh()
+
+    def _schedule_system_information_refresh(self) -> None:
+        """Re-read the system information in the background, once more if one is running."""
         if self._features_refresh_task is not None and not self._features_refresh_task.done():
             self._features_refresh_again = True
             return
@@ -2068,6 +2089,8 @@ class LoomCentralAdapter:
             await asyncio.sleep(_HUB_RECONCILE_INTERVAL)
             try:
                 await self.hub_coordinator.fetch_hub_singleton_data(scheduled=True)
+                if self.hub_coordinator.take_new_singletons():
+                    await self._emit_data_points_created()
             except Exception:
                 _LOGGER.debug("hub singleton reconcile failed", exc_info=True)
             # Follows a detector paired, or classified by the operator, since.
@@ -2116,8 +2139,11 @@ class LoomCentralAdapter:
         )
 
     async def _announce_removed_hub_data_points(self) -> None:
-        """Have Home Assistant drop the entities of deleted system variables and programs."""
-        for unique_id in sorted(self._announced_hub_ids - self._hub_ids()):
+        """Have Home Assistant drop the entities of deleted system variables, programs and alarm panels."""
+        panels = {panel.unique_id for panel in self._client.store.alarm_panels}
+        gone_panels = self._announced_alarm_panel_ids - panels
+        self._announced_alarm_panel_ids -= gone_panels
+        for unique_id in sorted((self._announced_hub_ids - self._hub_ids()) | gone_panels):
             await self._ha_bus.publish(event=AioDeviceRemovedEvent(timestamp=datetime.now(tz=UTC), unique_id=unique_id))
 
     async def _emit_data_points_created(self) -> None:
@@ -2616,7 +2642,10 @@ class LoomCentralAdapter:
         # central's name (falling back to the first) — taking ccus[0] blindly
         # stamps the WRONG serial in a multi-central deployment and corrupts
         # every hub / internal / virtual-remote routing key.
-        ccu_entry = next((c for c in ccus if getattr(c, "name", None) == self._name), None)
+        # The daemon's name of this central counts once it is known; the
+        # instance name of Home Assistant may be a different one.
+        names = (self._client.store.central_id, self._name)
+        ccu_entry = next((c for name in names if name for c in ccus if getattr(c, "name", None) == name), None)
         if ccu_entry is None and ccus:
             ccu_entry = ccus[0]
         self._ccu_entry = ccu_entry

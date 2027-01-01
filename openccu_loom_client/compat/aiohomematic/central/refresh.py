@@ -198,26 +198,23 @@ def _wire_value_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
         """
         Resolve a sysvar push onto the key its entity is registered under.
 
-        Three sources, in descending authority. The payload's own
-        ``unique_id`` is what the daemon stamped and always wins — and since
-        0.69.0 it is the vid-keyed identity, because the sysvar push frame
-        was fixed to carry what the model publishes instead of the name slug
-        it had been stamping.
+        Three sources, in descending authority. The store holds the summary
+        the entity was built from, so its ``unique_id`` is the key the entity
+        listens on. Daemons between 0.68.0 and 0.69.0 need that: their summary
+        was already vid-keyed while the push frame still carried the slug.
 
-        The store is asked next, because it holds the summary the same daemon
-        served at bootstrap. That path now matters mainly for daemons between
-        0.68.0 and 0.69.0, where the summary was already vid-keyed but the
-        push frame still carried the slug.
+        The payload's own ``unique_id`` is asked next, for a variable the
+        store does not hold.
 
         Only if neither knows does this fall back to the pre-id name slug,
         and that is a considered guess rather than a leftover: a daemon old
         enough to omit ``unique_id`` from a push is older than the id
         keying, so the slug is the shape its entities actually carry.
         """
-        if unique_id:
-            return unique_id
         if (sysvar := store.get_sysvar(name=name)) is not None and (stored := sysvar.summary.unique_id):
             return stored
+        if unique_id:
+            return unique_id
         return legacy_sysvar_unique_id(serial_suffix=store.serial_suffix, name=name)
 
     async def on_sysvar(event: SysvarChangedEvent) -> None:

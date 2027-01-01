@@ -716,11 +716,13 @@ class LoomClient:
         info = self._http.info
         if info is not None and not self.has_capability(Capability.ALARM):
             _LOGGER.debug("daemon does not advertise alarm.v1 — alarm subsystem disabled, skipping panels")
+            self._store.attach_alarm_panels(panels=[])
             return
         try:
             panels = await self.alarm.list_panels()
         except LoomNotFoundError:
             _LOGGER.debug("daemon has no /alarm surface — alarm subsystem disabled, skipping panels")
+            self._store.attach_alarm_panels(panels=[])
             return
         self._store.attach_alarm_panels(panels=panels)
         if not panels:
@@ -1197,11 +1199,10 @@ class LoomClient:
         except LoomIncompatibleVersionError:
             # Deliberately not fatal here. Tearing the client down from a
             # background task would strand the consumer with no way to report
-            # why; the exception is raised again by the next REST call the
-            # consumer makes, where it can be handled in context.
+            # why. What the daemon still serves keeps working.
             _LOGGER.error(
                 "the daemon reachable after this reconnect is no longer contract-compatible with this build; "
-                "REST calls will fail until the daemon or this client is updated",
+                "functions may be missing or fail until the daemon or this client is updated",
             )
         except Exception:
             _LOGGER.debug("contract re-check after reconnect failed", exc_info=True)

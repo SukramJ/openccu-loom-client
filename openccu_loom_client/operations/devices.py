@@ -142,6 +142,7 @@ class DevicesOperations(_OperationsBase):
             method="GET",
             path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/calc-dps",
             model=CalculatedDPSummary,
+            skip_unusable=True,
         )
 
     async def get_calculated_data_point(self, *, address: str, channel: int, name: str) -> CalculatedDPDetail:
