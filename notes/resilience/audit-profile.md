@@ -94,11 +94,15 @@ The package writes no file.
 
 ## Accepted by decision
 
-| Limit                                                          | Where it is recorded                     |
-| -------------------------------------------------------------- | ---------------------------------------- |
-| Values stay up to 5 minutes after the connection broke         | this page, `notes/reconnect-recovery.md` |
-| A readiness wait that runs out is no error, the resync follows | `notes/reconnect-recovery.md`            |
-| No reconnect loop for REST                                     | `notes/reconnect-recovery.md`            |
+| Limit                                                                                                                                    | Where it is recorded                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Values stay up to 5 minutes after the connection broke                                                                                   | this page, `notes/reconnect-recovery.md` |
+| A readiness wait that runs out is no error, the resync follows                                                                           | `notes/reconnect-recovery.md`            |
+| No reconnect loop for REST                                                                                                               | `notes/reconnect-recovery.md`            |
+| Accepted on 2027-01-01: a command made of two requests does not say which half an outage let through; the states shown follow the device | this page                                |
+| Accepted on 2027-01-01: a plain value is sent up to three times after a 502, an ACTION never                                             | this page                                |
+| Accepted on 2027-01-01: one failed poll ends a pairing attempt; the person starts a new one                                              | this page                                |
+| Accepted on 2027-01-01: an incompatible daemon met at a reconnect is only logged; the next start of the entry refuses it                 | this page                                |
 
 ## Slices
 
