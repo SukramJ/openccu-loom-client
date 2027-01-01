@@ -26,7 +26,6 @@ from openccu_loom_client.canonical import canonical_unique_id
 from openccu_loom_client.compat.aiohomematic._upstream import HUB_ADDRESS, INSTALL_MODE_ADDRESS
 from openccu_loom_client.compat.aiohomematic.model._protocol_surface import _SysvarProtocolSurface
 from openccu_loom_client.compat.aiohomematic.model.hub._surface import _HubEntitySurface
-from openccu_loom_client.compat.aiohomematic.model.outage import DETECTOR_CLASSES
 from openccu_loom_client.wire.enums import DataPointCategory
 
 if TYPE_CHECKING:
@@ -330,7 +329,16 @@ class InboxSensor(HubSingletonDp):
 # ---- metrics sensors ----
 
 
-class SystemHealthSensor(HubSingletonDp):
+class _DaemonMetricDp(HubSingletonDp):
+    """A figure the daemon measures itself: current for as long as the daemon answers, with or without its CCU."""
+
+    @property
+    def available(self) -> bool:
+        """Return whether the daemon is within reach."""
+        return not self._store.daemon_lost
+
+
+class SystemHealthSensor(_DaemonMetricDp):
     """Overall system health score (0–100 %)."""
 
     _data_type: ClassVar[str | None] = "FLOAT"
@@ -347,7 +355,7 @@ class SystemHealthSensor(HubSingletonDp):
         )
 
 
-class ConnectionLatencySensor(HubSingletonDp):
+class ConnectionLatencySensor(_DaemonMetricDp):
     """
     Round-trip latency to the CCU in milliseconds.
 
@@ -371,7 +379,7 @@ class ConnectionLatencySensor(HubSingletonDp):
         )
 
 
-class DaemonLatencySensor(HubSingletonDp):
+class DaemonLatencySensor(_DaemonMetricDp):
     """
     Round-trip latency between this client and the daemon, in milliseconds.
 
@@ -402,7 +410,7 @@ class DaemonLatencySensor(HubSingletonDp):
         )
 
 
-class LastEventAgeSensor(HubSingletonDp):
+class LastEventAgeSensor(_DaemonMetricDp):
     """Seconds since the last backend event was received."""
 
     _data_type: ClassVar[str | None] = "FLOAT"
@@ -1066,11 +1074,6 @@ class SecurityClassDp(HubSingletonDp):
     def security_class(self) -> str:
         """Return the hazard/fault class this sensor tracks."""
         return self._security_class
-
-    @property
-    def _is_safety_relevant(self) -> bool:
-        """Return whether the class stands for a smoke, water or gas detector."""
-        return self._security_class in DETECTOR_CLASSES
 
     @property
     def device_class(self) -> str | None:

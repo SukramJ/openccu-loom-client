@@ -222,6 +222,11 @@ class LoomStore:
         # helpers, so every reader of one device costs what that device holds.
         self._channels_by_device: dict[str, dict[int, Channel]] = {}
         self._data_points_by_channel: dict[tuple[str, int], dict[str, DataPoint]] = {}
+        # Set by the layer that watches the connection: the daemon has been out
+        # of reach for too long, or runs without any interface of its CCU. What
+        # the store holds is then not current, and says so as not available.
+        self.daemon_lost: bool = False
+        self.ccu_lost: bool = False
         # What removed devices consisted of, by address (see _RetiredDevice).
         self._retired: dict[str, _RetiredDevice] = {}
         # Calculated DPs live in ``_data_points`` alongside the generic ones

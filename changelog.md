@@ -24,6 +24,25 @@ Running for a long time:
 - Unloading the entry always closes the connection, also after an error in the
   background.
 
+Outage of the daemon or of the CCU:
+
+- **Without a connection to the daemon every entity becomes unavailable after
+  five minutes**, no longer only locks, garage doors, alarm panels and
+  detectors. The sensors that show the connection itself stay available.
+- The entities return once their states are current again, not already with the
+  connection. A daemon that restarts over and over no longer puts the five
+  minutes off.
+- **When the daemon runs but has lost its CCU, system variables, programs and
+  the other hub entities become unavailable at once**, as the devices do. Also
+  when the CCU went away while Home Assistant was not connected.
+- A refused credential is tried again every five minutes, so that a proxy that
+  refused while the daemon was starting no longer needs a reload.
+- After a failed resync the model is read again as soon as the daemon is back.
+- Events that were dropped because too many came at once are always made up for.
+- Diagnoses solved during an outage no longer stay open.
+- A long outage writes a line to the log every ten minutes instead of two per
+  minute.
+
 # Version 2026.12.21 (2026-12-31)
 
 Behaviour that changes for users of Home Assistant:

@@ -187,7 +187,9 @@ class Device:
 
     @property
     def available(self) -> bool:
-        """Return whether the device is currently available (honouring a forced override)."""
+        """Return whether the device is currently available (honouring a forced override, but no lost daemon)."""
+        if self._store.daemon_lost:
+            return False
         if self._forced_availability == ForcedDeviceAvailability.ForceTrue:
             return True
         if self._forced_availability == ForcedDeviceAvailability.ForceFalse:

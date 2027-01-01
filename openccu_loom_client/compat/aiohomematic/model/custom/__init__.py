@@ -200,10 +200,8 @@ class _CustomEntitySurface(_CustomProtocolSurface, CustomDataPoint):
     @property
     def available(self) -> bool:
         """Return the owning device's availability, defaulting to ``True`` when unknown."""
-        if self._is_cut_off:
-            return False
         device = self.device
-        return bool(device.available) if device is not None else True
+        return bool(device.available) if device is not None else not self._store.daemon_lost
 
     @property
     def state_uncertain(self) -> bool:
@@ -801,11 +799,6 @@ class CustomDpGarage(_CoverSurface):
     door_mode: CombinedGarageDoorModeDp | None = None
 
     @property
-    def _is_safety_relevant(self) -> bool:
-        """Return ``True``: nobody can confirm a closed door while the daemon is unreachable."""
-        return True
-
-    @property
     def current_position(self) -> int | None:
         """Return 0 (closed), 10 (ventilation) or 100 (open); the daemon reports ventilation as 50."""
         if self._state.get("door_state") == _DOOR_STATE_VENTILATION:
@@ -1086,11 +1079,6 @@ class BaseCustomDpLock(_CustomEntitySurface):
         name = self._summary.name.split("@", 1)[0]
         return name if name in ("BUTTON_LOCK", "GLOBAL_BUTTON_LOCK") else ""
 
-    @property
-    def _is_safety_relevant(self) -> bool:
-        """Return whether this is a door lock; ``button`` marks a device's operating lock."""
-        return not self.capabilities.button
-
     # ``is_valid`` stays "a state has been received" for an unknown lock:
     # ``homematicip_local`` then renders ``is_locked`` as it is, ``None``
     # included, while for an invalid lock it falls back to the restored state.
@@ -1135,11 +1123,6 @@ class BaseCustomDpSiren(_CustomEntitySurface):
     """Siren CDP."""
 
     _category: ClassVar[DataPointCategory] = DataPointCategory.Siren
-
-    @property
-    def _is_safety_relevant(self) -> bool:
-        """Return whether this is the siren of a smoke detector, whose state is the detector's alarm."""
-        return self.kind == _KIND_SMOKE_SIREN
 
     @property
     def is_valid(self) -> bool:

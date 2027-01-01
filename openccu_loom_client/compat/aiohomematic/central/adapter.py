@@ -76,7 +76,6 @@ from openccu_loom_client.compat.aiohomematic.central.configurable_devices import
     ConfigurableDevice,
     build_configurable_devices,
 )
-from openccu_loom_client.compat.aiohomematic.central.detectors import DetectorFinder
 from openccu_loom_client.compat.aiohomematic.central.device_firmware import DeviceFirmware
 from openccu_loom_client.compat.aiohomematic.central.diagnoses import DiagnosisTracker
 from openccu_loom_client.compat.aiohomematic.central.events import SystemInformationChangedEvent
@@ -110,7 +109,6 @@ from openccu_loom_client.compat.aiohomematic.model.event_group import build_even
 from openccu_loom_client.compat.aiohomematic.model.generic import make_generic_data_point
 from openccu_loom_client.compat.aiohomematic.model.hub import make_program_data_points, make_sysvar_data_point
 from openccu_loom_client.compat.aiohomematic.model.last_seen import LoomDpLastSeen
-from openccu_loom_client.compat.aiohomematic.model.outage import OutageState
 from openccu_loom_client.compat.aiohomematic.model.update import DpUpdate, make_update_data_point
 from openccu_loom_client.compat.aiohomematic.model.week_profile import (
     ClimateWeekProfileDp,
@@ -123,10 +121,12 @@ from openccu_loom_client.events import (
     AlarmTriggeredEvent as LoomAlarmTriggeredEvent,
     AuthFailedEvent as LoomAuthFailedEvent,
     CentralFeaturesChangedEvent as LoomCentralFeaturesChangedEvent,
+    CentralStateChangedEvent as LoomCentralStateChangedEvent,
     ConnectionStateChangedEvent as LoomConnectionStateChangedEvent,
     DeviceCreatedEvent as LoomDeviceCreatedEvent,
     DeviceRemovedEvent as LoomDeviceRemovedEvent,
     DiagnosisChangedEvent as LoomDiagnosisChangedEvent,
+    HubConnectivityChangedEvent as LoomHubConnectivityChangedEvent,
     HubInboxChangedEvent as LoomHubInboxChangedEvent,
     new_connection_state_changed_event,
 )
@@ -206,13 +206,20 @@ _HUB_RECONCILE_INTERVAL: Final = 300
 # reported Degraded. The transport's first reconnect attempt is 0.5 s away and
 # most drops are over well inside this window, so reporting immediately would
 # announce a pair of state transitions for an outage nothing could act on.
-# Coming back is never delayed — see _on_connection_state_changed.
+# Coming back counts once the store is current again — see _on_connection_state_changed.
 _DEGRADED_GRACE_SECONDS: Final = 15.0
 
-# How long the event stream must stay down before locks, garage doors, alarm
-# panels and smoke, water and gas detectors report not available (see
-# model/outage.py). Counted from the drop itself.
+# How long the event stream must stay down before every entity reports not
+# available, except the sensors that show the connection itself. Counted from
+# the drop, across connections that did not last.
 _OUTAGE_SECONDS: Final = 300.0
+
+# How long a connection may stay up without the store becoming current before it
+# ends the outage all the same: pushes arrive then, only the gap stays open.
+_CATCH_UP_LIMIT_SECONDS: Final = 600.0
+
+# How often the event stream is tried again after the credential was refused.
+_REFUSED_RETRY_SECONDS: Final = 300.0
 
 # Channel types owning a device's weekly program end in this suffix.
 _WEEK_PROFILE_CHANNEL_SUFFIX: Final = "WEEK_PROFILE"
@@ -628,6 +635,18 @@ class _ClientCoordinator:
     def states(self) -> tuple[Any, ...]:
         """Return the daemon's per-interface state records (id / interface / connected)."""
         return self._states
+
+    @property
+    def all_disconnected(self) -> bool:
+        """Return whether interfaces are known and none of them is connected; the daemon calls that ``failed``."""
+        return bool(self._states) and not any(state.connected for state in self._states)
+
+    def apply(self, *, interface_id: str, connected: bool) -> None:
+        """Take over the connection state the daemon pushed for one interface."""
+        self._states = tuple(
+            state.model_copy(update={"connected": connected}) if state.id == interface_id else state
+            for state in self._states
+        )
 
     def has_client(self, *, interface_id: str) -> bool:
         return interface_id in self._interface_ids
@@ -1393,9 +1412,10 @@ class LoomCentralAdapter:
         # Pending "report the disconnect" timer; cancelled by a reconnect
         # inside the grace window and by stop().
         self._degraded_task: asyncio.Task[None] | None = None
+        self._catch_up_task: asyncio.Task[None] | None = None
+        self._refused_task: asyncio.Task[None] | None = None
         # The clock of a longer outage, and the flag it sets; the data points
         # read that flag. Cancelled and cleared by a reconnect.
-        self._outage: Final = OutageState()
         self._outage_task: asyncio.Task[None] | None = None
         # Unique ids of the sysvars and programs of the last announcement, to
         # find those the CCU deleted while the stream was down.
@@ -1424,11 +1444,11 @@ class LoomCentralAdapter:
         # Make the store build categorised Dp* / CustomDp* instances so
         # HA-side isinstance dispatch works on the live objects. Must be
         # set before bootstrap() runs.
-        client.store.set_data_point_factory(factory=self._outage.bound(factory=make_generic_data_point))
-        client.store.set_calculated_data_point_factory(factory=self._outage.bound(factory=make_calculated_data_point))
-        client.store.set_custom_data_point_factory(factory=self._outage.bound(factory=make_custom_data_point))
+        client.store.set_data_point_factory(factory=make_generic_data_point)
+        client.store.set_calculated_data_point_factory(factory=make_calculated_data_point)
+        client.store.set_custom_data_point_factory(factory=make_custom_data_point)
         client.store.set_generic_event_factory(factory=make_generic_event)
-        client.store.set_alarm_panel_factory(factory=self._outage.bound(factory=make_alarm_panel_data_point))
+        client.store.set_alarm_panel_factory(factory=make_alarm_panel_data_point)
         # Hub entities follow the same rule: one live object per entity, owned
         # by the store, so a catalogue refresh or a push reaches the instance
         # HA holds instead of a copy beside it.
@@ -1491,9 +1511,7 @@ class LoomCentralAdapter:
         self.hub_coordinator: Final = _HubCoordinator(
             client=client,
             ha_bus=self._ha_bus,
-            outage=self._outage,
         )
-        self._detectors: Final = DetectorFinder(client=client, outage=self._outage)
         self.query_facade: Final = _QueryFacade(client=client, extra_data_points=self._extra_data_points)
         self.client_coordinator: Final = _ClientCoordinator(client=client)
         self.cache_coordinator: Final = _CacheCoordinator(client=client, looper=self._looper)
@@ -1602,8 +1620,8 @@ class LoomCentralAdapter:
 
     @property
     def available(self) -> bool:
-        """Return whether the central is running or degraded."""
-        return self._state in (CentralState.Running, CentralState.Degraded)
+        """Return whether the central is running or degraded, and the daemon not out of reach for too long."""
+        return self._state in (CentralState.Running, CentralState.Degraded) and not self._client.store.daemon_lost
 
     @property
     def system_information(self) -> SystemInformation:
@@ -1709,6 +1727,14 @@ class LoomCentralAdapter:
             self._client.set_rebootstrap_hook(self._on_store_rebootstrapped)
             self._client.set_new_device_hook(self._on_store_device_read)
             await self._client.start_events()
+            # Ahead of the bridge below, which passes the daemon's state on:
+            # the entities that follow it then read the new availability.
+            self._refresh_group.subscribe(
+                event_type=LoomCentralStateChangedEvent, handler=self._on_daemon_central_state
+            )
+            self._refresh_group.subscribe(
+                event_type=LoomHubConnectivityChangedEvent, handler=self._on_interface_connectivity
+            )
             # Fan the daemon's typed value events into the uniform
             # DataPointStateChangedEvent the HA entities subscribe to.
             install_refresh_bridge(
@@ -1717,6 +1743,7 @@ class LoomCentralAdapter:
                 ha_bus=self._ha_bus,
                 central_name=self._name,
                 event_group_resolver=self.query_facade.find_event_group,
+                layered_data_points=self._layered_data_points_of,
             )
             # Route the daemon's hub-singleton push broadcasts (alarm/service/inbox
             # counts, metrics, connectivity, system-update, install-mode) straight
@@ -1747,11 +1774,8 @@ class LoomCentralAdapter:
             )
             # Diagnoses: subscribed before the first snapshot is read, so a
             # change racing it waits for the snapshot and is applied on top.
-            # A reconnect re-reads the snapshot; broadcasts may have been lost.
+            # A reconnect reads it again (_read_after_return).
             self._refresh_group.subscribe(event_type=LoomDiagnosisChangedEvent, handler=self._diagnoses.on_changed)
-            self._refresh_group.subscribe(
-                event_type=LoomConnectionStateChangedEvent, handler=self._diagnoses.on_connection_state_changed
-            )
             await self._diagnoses.sync()
             # What this central offers (backup, system update) changes when its
             # first bring-up resolves the system or the daemon's credential
@@ -1788,6 +1812,7 @@ class LoomCentralAdapter:
                 # nothing announces it: start the grace period and the outage
                 # clock here.
                 await self._on_connection_state_changed(new_connection_state_changed_event(connected=False))
+            await self._set_ccu_lost(lost=self.client_coordinator.all_disconnected)
         except BaseException as err:
             # A failure or a cancellation partway through start() would otherwise orphan the
             # HTTP session, the WS reader + dispatch tasks, and the reconcile
@@ -1820,7 +1845,6 @@ class LoomCentralAdapter:
         await self._bootstrap_custom_data_points()
         await self._bootstrap_schedules()
         await self._bootstrap_combined_data_points()
-        await self._detectors.refresh()
 
     async def _on_store_rebootstrapped(self) -> None:
         """
@@ -1854,12 +1878,12 @@ class LoomCentralAdapter:
         # after the start: what it offers and its interfaces are read again.
         self._schedule_system_information_refresh()
         await self.client_coordinator.refresh()
+        await self._set_ccu_lost(lost=self.client_coordinator.all_disconnected)
         await self._bootstrap_hub_catalogue()
         await self.hub_coordinator.fetch_hub_singleton_data()
         await self._bootstrap_custom_data_points()
         await self._bootstrap_schedules()
         await self._bootstrap_combined_data_points()
-        await self._detectors.refresh()
         await self._announce_removed_hub_data_points()
         await self._emit_data_points_created()
         await self._refresh_registered_data_points()
@@ -1888,7 +1912,6 @@ class LoomCentralAdapter:
             await self._bootstrap_custom_data_points(devices=[device])
             await self._bootstrap_schedules(devices=[device])
             await self._bootstrap_combined_data_points(devices=[device])
-            await self._detectors.refresh()
             await self._emit_data_points_created(address=address)
             await self._refresh_registered_data_points(address=address)
 
@@ -1912,20 +1935,19 @@ class LoomCentralAdapter:
         :attr:`available` deliberately still answers True for it — flipping
         every entity to unavailable on a five-second reconnect would be worse
         than the staleness it reports. Only an outage of
-        :data:`_OUTAGE_SECONDS` makes the data points that protect a home
-        unavailable, see :meth:`_set_outage`.
+        :data:`_OUTAGE_SECONDS` does that, see :meth:`_set_outage`.
 
-        A disconnect is reported only after :data:`_DEGRADED_GRACE_SECONDS` of
-        staying down, because most of them do not last: the transport's first
-        retry is 0.5 s away and a flap is over before anything above could act
-        on it. Announcing every one costs more than it tells — a consumer that
-        renders the transition (``homematicip_local`` fires a bus event on the
-        way back to Running, which automations can subscribe to) would see a
-        pair of transitions for an outage nobody noticed. Reconnecting inside
-        the window cancels the pending report, so the state never moves.
+        A disconnect is reported only after :data:`_DEGRADED_GRACE_SECONDS`,
+        because most of them do not last: the transport's first retry is 0.5 s
+        away and a flap is over before anything above could act on it. A
+        consumer that renders the transition (``homematicip_local`` fires a bus
+        event on the way back to Running, which automations can subscribe to)
+        would see a pair of transitions for an outage nobody noticed.
 
-        Coming back is announced immediately: staleness ending is news the
-        moment it happens, and by then the connection has proven itself.
+        A new connection ends neither count by itself. It does once the store
+        is current again (:meth:`LoomClient.wait_until_current`): until then
+        the entities show what was true before the gap, and a daemon that
+        accepts a connection and dies again never gets there.
 
         Never overrides a terminal state: once ``stop()`` has run, a late
         transition from the transport winding down must not resurrect the
@@ -1933,20 +1955,47 @@ class LoomCentralAdapter:
         """
         if self._state in (CentralState.Stopped, CentralState.Failed):
             return
-        # Any transition supersedes a pending one: a reconnect inside the grace
-        # window must cancel the disconnect report rather than race it.
-        if (pending := self._degraded_task) is not None and not pending.done():
-            pending.cancel()
-            self._degraded_task = None
+        if self._catch_up_task is not None:
+            self._catch_up_task.cancel()
+            self._catch_up_task = None
         if not event.connected:
             self._start_outage_clock()
-            self._degraded_task = asyncio.create_task(self._degrade_after_grace(), name="loom-degrade-after-grace")
-            return
-        if (clock := self._outage_task) is not None:
-            clock.cancel()
-            self._outage_task = None
+            if self._degraded_task is None or self._degraded_task.done():
+                self._degraded_task = asyncio.create_task(self._degrade_after_grace(), name="loom-degrade-after-grace")
+        elif self._client.is_current:
+            await self._on_stream_current()
+        else:
+            self._catch_up_task = asyncio.create_task(self._await_stream_current(), name="loom-catch-up")
+
+    async def _await_stream_current(self) -> None:
+        """Wait until the gap is made up for, then end the outage; another connection change cancels this."""
+        try:
+            async with asyncio.timeout(_CATCH_UP_LIMIT_SECONDS):
+                await self._client.wait_until_current()
+        except TimeoutError:
+            _LOGGER.warning(
+                "central %s: connected, but the model could not be read again for %.0f minutes — "
+                "states that do not change may be outdated",
+                self._name,
+                _CATCH_UP_LIMIT_SECONDS / 60,
+            )
+        await self._on_stream_current()
+
+    async def _on_stream_current(self) -> None:
+        """End what the lost connection started: both counts, the outage, and the wait for a credential."""
+        for task in (self._degraded_task, self._outage_task, self._refused_task):
+            if task is not None:
+                task.cancel()
+        self._degraded_task = self._outage_task = self._refused_task = None
         await self._set_outage(active=False)
         await self._apply_connection_state(connected=True)
+        # In a task of its own: this may run where the stream is dispatched.
+        self._looper.create_task(target=self._read_after_return(), name="loom-read-after-return")
+
+    async def _read_after_return(self) -> None:
+        """Read what no replay carries: the state of the interfaces, and the open diagnoses."""
+        await self._read_ccu_state()
+        await self._diagnoses.sync()
 
     def _start_outage_clock(self) -> None:
         """Count the outage from now, unless it is being counted already."""
@@ -1959,24 +2008,87 @@ class LoomCentralAdapter:
         if self._state in (CentralState.Stopped, CentralState.Failed):
             return
         _LOGGER.warning(
-            "central %s: the daemon has been unreachable for %.0f minutes — locks, garage doors, alarm panels "
-            "and smoke, water and gas detectors are not available until it is back",
+            "central %s: the daemon has been unreachable for %.0f minutes — its entities are not available "
+            "until it is back",
             self._name,
             _OUTAGE_SECONDS / 60,
         )
         await self._set_outage(active=True)
 
     async def _set_outage(self, *, active: bool) -> None:
-        """Move the outage flag and have the entities it concerns re-read their availability."""
-        if active is self._outage.active:
+        """
+        Move the outage flag and have every entity re-read its availability.
+
+        The central's state does not change with it, and is announced as
+        unchanged all the same: that is what the entities without a state of
+        their own follow (buttons, event entities).
+        """
+        store = self._client.store
+        if active is store.daemon_lost:
             return
-        self._outage.active = active
+        store.daemon_lost = active
+        await self._ping(data_points=self._stateful_data_points())
+        if active:
+            await self._publish_central_state(old=self._state, new=self._state)
+
+    async def _ping(self, *, data_points: Iterable[Any]) -> None:
+        """Have the entities of ``data_points`` re-read them."""
         now = datetime.now(tz=UTC)
-        for data_point in self._stateful_data_points():
-            if getattr(data_point, "_is_safety_relevant", False):
-                await self._ha_bus.publish(
-                    event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
-                )
+        for data_point in data_points:
+            await self._ha_bus.publish(
+                event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
+            )
+
+    async def _publish_central_state(self, *, old: CentralState, new: CentralState) -> None:
+        await self._ha_bus.publish(
+            event=AioCentralStateChangedEvent(
+                timestamp=datetime.now(tz=UTC),
+                central_name=self._name,
+                old_state=_to_aio_central_state(state=old),
+                new_state=_to_aio_central_state(state=new),
+                trigger=None,
+            )
+        )
+
+    async def _read_ccu_state(self) -> None:
+        """Read the daemon's interfaces; none connected means it lost its CCU. A failed read changes nothing."""
+        try:
+            await self.client_coordinator.refresh()
+        except Exception:
+            _LOGGER.debug("central %s: reading the interfaces failed", self._name, exc_info=True)
+            return
+        await self._set_ccu_lost(lost=self.client_coordinator.all_disconnected)
+
+    async def _set_ccu_lost(self, *, lost: bool, announce: bool = True) -> None:
+        """
+        Note whether the daemon has lost its CCU, and have the hub entities re-read their availability.
+
+        Devices are not touched: the daemon announces each of them. The
+        central's own state stays as it is, it is about the daemon; what the
+        daemon's central is in is announced unless its own push already was.
+        """
+        store = self._client.store
+        if lost is store.ccu_lost:
+            return
+        store.ccu_lost = lost
+        await self._ping(data_points=self.hub_coordinator.get_hub_data_points())
+        if announce:
+            states = (CentralState.Running, CentralState.Failed)
+            await self._publish_central_state(old=states[not lost], new=states[lost])
+
+    async def _on_daemon_central_state(self, event: LoomCentralStateChangedEvent, /) -> None:
+        """Follow the daemon's central: ``failed`` is no interface connected, ``degraded`` still has one."""
+        if not self._held_devices.matches_central(central=event.payload.central):
+            return
+        state = str(event.payload.new_state)
+        if state == CentralState.Failed.value:
+            await self._set_ccu_lost(lost=True, announce=False)
+        elif state in (CentralState.Running.value, CentralState.Degraded.value):
+            await self._set_ccu_lost(lost=False, announce=False)
+
+    async def _on_interface_connectivity(self, event: LoomHubConnectivityChangedEvent, /) -> None:
+        """Keep the interface states behind the health view current."""
+        self.client_coordinator.apply(interface_id=event.payload.interface_id, connected=event.payload.reachable)
 
     async def _degrade_after_grace(self) -> None:
         """Report the disconnect once it has outlived the grace window."""
@@ -2013,34 +2125,31 @@ class LoomCentralAdapter:
                     timestamp=datetime.now(tz=UTC), unique_id=dp.unique_id, new_value=dp.value
                 )
             )
-        await self._ha_bus.publish(
-            event=AioCentralStateChangedEvent(
-                timestamp=datetime.now(tz=UTC),
-                central_name=self._name,
-                old_state=_to_aio_central_state(state=old_state),
-                new_state=_to_aio_central_state(state=new_state),
-                trigger=None,
-            )
-        )
+        await self._publish_central_state(old=old_state, new=new_state)
+        if connected and self._client.store.ccu_lost:
+            # Running is about the daemon; its CCU is still away.
+            await self._publish_central_state(old=CentralState.Running, new=CentralState.Failed)
 
     async def _on_auth_failed(self, _event: LoomAuthFailedEvent, /) -> None:
         """
         Degrade on a rejected credential, which the transport does not retry.
 
         Distinct from a connection drop in one way that matters to a consumer:
-        this one does not resolve on its own. The reconnect loop has stopped,
-        so nothing will restore push until the credential is replaced and the
-        stream restarted. So it is reported without the grace window, and the
+        as a rule this one does not resolve on its own. The reconnect loop has
+        stopped; only every :data:`_REFUSED_RETRY_SECONDS` one attempt follows,
+        for the refusal of a proxy whose daemon was just starting. So it is
+        reported, once, without the grace window, and the
         system status event names the cause, from which ``homematicip_local``
         starts its re-authentication. The outage clock runs from the drop, or
         from here if the stream was still up.
         """
+        if self._state in (CentralState.Stopped, CentralState.Failed) or self._refused_task is not None:
+            return
         _LOGGER.error(
             "central %s: the daemon rejected this client's credential — push has stopped until it is replaced",
             self._name,
         )
-        if self._state in (CentralState.Stopped, CentralState.Failed):
-            return
+        self._refused_task = asyncio.create_task(self._retry_refused_stream(), name="loom-retry-refused")
         if (pending := self._degraded_task) is not None:
             pending.cancel()
             self._degraded_task = None
@@ -2057,6 +2166,15 @@ class LoomCentralAdapter:
                 degraded_interfaces=dict.fromkeys(interface_ids, FailureReason.AUTH),
             )
         )
+
+    async def _retry_refused_stream(self) -> None:
+        """Open the event stream again now and then; the connection that succeeds cancels this."""
+        while True:
+            await asyncio.sleep(_REFUSED_RETRY_SECONDS)
+            try:
+                await self._client.start_events()
+            except Exception:
+                _LOGGER.debug("central %s: opening the event stream again failed", self._name, exc_info=True)
 
     async def _on_possible_latch_change(self, event: Any, /) -> None:
         """
@@ -2167,13 +2285,20 @@ class LoomCentralAdapter:
                     await self._emit_data_points_created()
             except Exception:
                 _LOGGER.debug("hub singleton reconcile failed", exc_info=True)
+            await self._read_ccu_state()
             for address in sorted(self._incomplete_devices):
                 try:
                     await self._on_store_device_read(address)
                 except Exception:
                     _LOGGER.debug("device %s is still not read completely", address, exc_info=True)
-            # Follows a detector paired, or classified by the operator, since.
-            await self._detectors.refresh()
+
+    def _layered_data_points_of(self, address: str, /) -> tuple[Any, ...]:
+        """Return the data points of a device this adapter built on top of the store."""
+        singles = (self._update_data_points.get(address), self._last_seen_data_points.get(address))
+        return (
+            *(dp for dp in self._extra_data_points.values() if _belongs_to(data_point=dp, address=address)),
+            *(dp for dp in singles if dp is not None),
+        )
 
     def _stateful_data_points(self) -> tuple[Any, ...]:
         """
@@ -2202,12 +2327,13 @@ class LoomCentralAdapter:
 
     async def _refresh_registered_data_points(self, *, address: str | None = None) -> None:
         """Have the entities HA already holds re-read their data point, all or those of one device."""
-        now = datetime.now(tz=UTC)
-        for data_point in self._stateful_data_points():
-            if getattr(data_point, "is_registered", False) and _belongs_to(data_point=data_point, address=address):
-                await self._ha_bus.publish(
-                    event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
-                )
+        await self._ping(
+            data_points=[
+                data_point
+                for data_point in self._stateful_data_points()
+                if getattr(data_point, "is_registered", False) and _belongs_to(data_point=data_point, address=address)
+            ]
+        )
 
     def _hub_ids(self) -> frozenset[str]:
         """Return the unique ids of the system variables and programs in the store."""
@@ -2624,12 +2750,10 @@ class LoomCentralAdapter:
             self._refresh_group.cancel()
             self._refresh_group = None
         self._looper.cancel_tasks()
-        if (pending := self._degraded_task) is not None and not pending.done():
-            pending.cancel()
-        self._degraded_task = None
-        if self._outage_task is not None:
-            self._outage_task.cancel()
-            self._outage_task = None
+        for pending in (self._degraded_task, self._outage_task, self._catch_up_task, self._refused_task):
+            if pending is not None:
+                pending.cancel()
+        self._degraded_task = self._outage_task = self._catch_up_task = self._refused_task = None
         self._client.set_rebootstrap_hook(None)
         self._client.set_new_device_hook(None)
         await self._held_devices.aclose()

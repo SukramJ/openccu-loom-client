@@ -29,7 +29,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from openccu_loom_client.compat.aiohomematic.model.outage import _OutageAware
 from openccu_loom_client.wire.enums import DataPointType, DataPointUsage, ParamsetKey
 
 if TYPE_CHECKING:
@@ -57,7 +56,7 @@ class _NameData:
         self.full_name = full_name
 
 
-class _CommonProtocolSurface(_OutageAware):
+class _CommonProtocolSurface:
     """Protocol members shared by every aiohomematic data-point kind."""
 
     # ---- type / classification ----
@@ -561,7 +560,8 @@ class _HubProtocolSurface(_CommonProtocolSurface):
 
     @property
     def available(self) -> bool:
-        return not self._is_cut_off
+        """Return ``False`` while the daemon is out of reach, or runs without its CCU."""
+        return not (self._store.daemon_lost or self._store.ccu_lost)
 
     @property
     def is_valid(self) -> bool:

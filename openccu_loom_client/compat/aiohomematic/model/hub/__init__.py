@@ -177,7 +177,7 @@ class ProgramDpButton(_HubEntitySurface, _ProgramProtocolSurface, Program):
         The sibling switch stays available on purpose (see
         :class:`ProgramDpSwitch`).
         """
-        return self.execute_available
+        return self.execute_available and super().available
 
     async def press(self) -> None:
         """Trigger the program (HA button press)."""

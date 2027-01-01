@@ -249,11 +249,6 @@ class CombinedGarageDoorModeDp(DpSelect):
         del new_value
 
     @property
-    def _is_safety_relevant(self) -> bool:
-        """Return ``True``, as for the garage door itself."""
-        return True
-
-    @property
     def available(self) -> bool:
         """Return the availability of the garage door."""
         return self._garage.available

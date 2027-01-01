@@ -4,9 +4,8 @@
 """
 An unreachable daemon: what stops being available, when, and how it comes back.
 
-Locks, garage doors, alarm panels and smoke, water and gas detectors report not
-available once the event stream has been down for the limit; every other data
-point keeps its availability.
+Every entity reports not available once the event stream has been down for the
+limit, except the sensors that show the connection itself.
 """
 
 from __future__ import annotations
@@ -17,16 +16,23 @@ from types import SimpleNamespace
 from typing import Any
 
 from aiohomematic.central.events import CentralStateChangedEvent, DataPointStateChangedEvent, SystemStatusChangedEvent
-from aiohomematic.const import CentralState as AioCentralState, FailureReason
+from aiohomematic.const import CentralState as AioCentralState, FailureReason, ForcedDeviceAvailability
 import pytest
 
 from openccu_loom_client import LoomClient
 import openccu_loom_client.compat.aiohomematic.central.adapter as adapter_module
 from openccu_loom_client.compat.aiohomematic.central.diagnoses import DiagnosisTracker
-from openccu_loom_client.compat.aiohomematic.model.hub.singletons import DaemonConnectionDp, SecurityClassDp
+from openccu_loom_client.compat.aiohomematic.model.hub.singletons import (
+    AlarmMessagesSensor,
+    DaemonConnectionDp,
+    DaemonLatencySensor,
+    InterfaceConnectivityDp,
+    SecurityClassDp,
+    SystemHealthSensor,
+)
 from openccu_loom_client.events.synthetic import new_auth_failed_event
 from openccu_loom_client.wire.enums import CentralState
-from openccu_loom_client.wire.rest import AlarmPanelEntity, CalculatedDPDetail, CalculatedDPSummary, SecuritySourceView
+from openccu_loom_client.wire.rest import AlarmPanelEntity, CalculatedDPSummary
 from tests.helpers import MockDaemon
 from tests.unit.test_compat_central_adapter import _conn_event
 from tests.unit.test_compat_diagnoses import _started
@@ -38,7 +44,7 @@ _ALARM_CALC = "loom_calculated_vcu1_1_alarm"
 _OTHER_CALC = "loom_calculated_vcu1_1_other"
 _PANEL = "openccu-loom_alarm_eg"
 
-_SAFETY = {
+_ALL = {
     "loom_lock",
     "loom_garage",
     "loom_combined_vcu1_3_door_mode",
@@ -47,8 +53,6 @@ _SAFETY = {
     "loom_leak",
     _ALARM_CALC,
     _PANEL,
-}
-_OTHERS = {
     "loom_button_lock",
     "loom_cover",
     "loom_switch",
@@ -60,62 +64,13 @@ _OTHERS = {
 }
 
 
-def _source(*, parameter: str, security_class: str, channel: int = 1, central: str = "home") -> SecuritySourceView:
-    return SecuritySourceView.model_validate(
-        {
-            "ref": f"{central}|{central}:HmIP-RF|VCU1:{channel}|{parameter}",
-            "central": central,
-            "interface_id": f"{central}:HmIP-RF",
-            "channel_address": f"VCU1:{channel}",
-            "device_address": "VCU1",
-            "parameter": parameter,
-            "class": security_class,
-            "active": False,
-            "relevant": True,
-        }
-    )
-
-
-class _Security:
-    """The classified inventory, filtered by class like the daemon's endpoint."""
-
-    def __init__(self) -> None:
-        self.failing = False
-        self.sources = [
-            _source(parameter="P_SMOKE", security_class="smoke"),
-            _source(parameter="P_LEAK", security_class="water"),
-            _source(parameter="P_BATTERY", security_class="battery"),
-            _source(parameter="P_FOREIGN", security_class="smoke", central="other"),
-        ]
-
-    async def list_sources(self, *, security_class: str) -> list[SecuritySourceView]:
-        if self.failing:
-            raise RuntimeError("503")
-        return [source for source in self.sources if source.class_ == security_class]
-
-
-async def _calculated(*, address: str, channel: int, name: str) -> CalculatedDPDetail:
-    del address, channel
-    return CalculatedDPDetail.model_validate(
-        {
-            "name": name,
-            "unique_id": f"loom_calculated_vcu1_1_{name.lower()}",
-            "value": False,
-            "observed": True,
-            "available": True,
-            "depends_on": ["P_SMOKE"] if name == "ALARM" else ["P_BATTERY"],
-        }
-    )
-
-
 @pytest.fixture
 async def central(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """Return a running adapter with one data point of every kind that matters here."""
     monkeypatch.setattr(adapter_module, "_OUTAGE_SECONDS", _LIMIT)
     store = _store_with_device(channels=[_channel(address="VCU1", number=n, name=f"D:{n}") for n in range(1, 9)])
     adapter = _adapter_for(store)
-    adapter._client.security = _Security()
-    adapter._client.devices = SimpleNamespace(get_calculated_data_point=_calculated)
+    adapter._client.is_current = True
     store.attach_channel_data_points(
         device_address="VCU1",
         channel_number=1,
@@ -189,7 +144,6 @@ async def central(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         ]
     )
     await adapter._bootstrap_combined_data_points()
-    await adapter._detectors.refresh()
     adapter._state = CentralState.Running
     yield adapter
     for task in (adapter._outage_task, adapter._degraded_task):
@@ -198,7 +152,7 @@ async def central(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 def _availability(adapter: Any) -> dict[str, bool]:
-    return {dp.unique_id: dp.available for dp in adapter._stateful_data_points() if dp.unique_id in _SAFETY | _OTHERS}
+    return {dp.unique_id: dp.available for dp in adapter._stateful_data_points() if dp.unique_id in _ALL}
 
 
 def _record(adapter: Any, *, event_type: Any) -> list[Any]:
@@ -212,16 +166,28 @@ def _record(adapter: Any, *, event_type: Any) -> list[Any]:
 class TestLongOutage:
     """The limit, what it concerns, and the way back."""
 
-    async def test_only_what_protects_a_home_becomes_unavailable(self, central: Any) -> None:
-        assert _availability(central) == dict.fromkeys(_SAFETY | _OTHERS, True)
+    async def test_everything_becomes_unavailable(self, central: Any) -> None:
+        assert _availability(central) == dict.fromkeys(_ALL, True)
         seen = _record(central, event_type=DataPointStateChangedEvent)
+        states = _record(central, event_type=CentralStateChangedEvent)
 
         await central._on_connection_state_changed(_conn_event(connected=False))
         await asyncio.sleep(_LIMIT * 3)
 
-        assert _availability(central) == dict.fromkeys(_SAFETY, False) | dict.fromkeys(_OTHERS, True)
+        assert _availability(central) == dict.fromkeys(_ALL, False)
+        # The update, schedule and event entities read it off the device.
+        assert central._client.store.get_device(address="VCU1").available is False
+        assert central.available is False
         await central._looper.block_till_done()
-        assert {event.unique_id for event in seen} == _SAFETY, "every entity concerned is told, and no other"
+        assert {event.unique_id for event in seen} >= _ALL, "every entity is told"
+        # Entities without a state of their own follow the central's.
+        assert len(states) == 1
+
+    async def test_it_beats_a_forced_availability(self, central: Any) -> None:
+        device = central._client.store.get_device(address="VCU1")
+        device.set_forced_availability(forced_availability=ForcedDeviceAvailability.FORCE_TRUE)
+        await central._set_outage(active=True)
+        assert device.available is False
 
     async def test_a_shorter_outage_changes_nothing(self, central: Any) -> None:
         seen = _record(central, event_type=DataPointStateChangedEvent)
@@ -234,7 +200,7 @@ class TestLongOutage:
         await central._looper.block_till_done()
         assert not seen
 
-    async def test_a_reconnect_brings_them_back_at_once(self, central: Any) -> None:
+    async def test_a_return_brings_them_back(self, central: Any) -> None:
         await central._on_connection_state_changed(_conn_event(connected=False))
         await asyncio.sleep(_LIMIT * 3)
         seen = _record(central, event_type=DataPointStateChangedEvent)
@@ -243,40 +209,68 @@ class TestLongOutage:
 
         assert all(_availability(central).values())
         await central._looper.block_till_done()
-        assert {event.unique_id for event in seen} == _SAFETY
+        assert {event.unique_id for event in seen} >= _ALL
+
+    async def test_connections_that_do_not_last_do_not_restart_the_clock(self, central: Any) -> None:
+        """A daemon that accepts the stream and dies again never makes the store current."""
+        central._client.is_current = False
+        central._client.wait_until_current = asyncio.Event().wait
+        for _ in range(8):
+            await central._on_connection_state_changed(_conn_event(connected=False))
+            await asyncio.sleep(_LIMIT / 4)
+            await central._on_connection_state_changed(_conn_event(connected=True))
+        assert central._client.store.daemon_lost is True
+
+    async def test_the_outage_ends_when_the_store_is_current(self, central: Any) -> None:
+        current = asyncio.Event()
+        central._client.is_current = False
+        central._client.wait_until_current = current.wait
+        await central._set_outage(active=True)
+        await central._on_connection_state_changed(_conn_event(connected=True))
+        await asyncio.sleep(0.01)
+        assert central._client.store.daemon_lost is True, "the states are still those from before the outage"
+        current.set()
+        await asyncio.sleep(0.01)
+        assert central._client.store.daemon_lost is False
+
+    async def test_a_model_that_cannot_be_read_does_not_hold_the_outage_for_ever(
+        self, central: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_module, "_CATCH_UP_LIMIT_SECONDS", 0.01)
+        central._client.is_current = False
+        central._client.wait_until_current = asyncio.Event().wait
+        await central._set_outage(active=True)
+        await central._on_connection_state_changed(_conn_event(connected=True))
+        await asyncio.sleep(0.05)
+        assert central._client.store.daemon_lost is False
 
     async def test_the_limit_is_five_minutes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.undo()
         assert adapter_module._OUTAGE_SECONDS == 300
 
+
+class TestHubEntities:
+    """What of the hub stays available, by what is lost."""
+
     @pytest.mark.parametrize(
-        ("security_class", "available"),
-        [("smoke", False), ("water", False), ("gas", False), ("co", False), ("battery", True), ("intrusion", True)],
+        ("build", "without_daemon", "without_ccu"),
+        [
+            (lambda store: SecurityClassDp(store=store, security_class="smoke"), False, False),
+            (lambda store: AlarmMessagesSensor(store=store), False, False),
+            (lambda store: SystemHealthSensor(store=store), False, True),
+            (lambda store: DaemonLatencySensor(store=store), False, True),
+            (lambda store: DaemonConnectionDp(store=store), True, True),
+            (lambda store: InterfaceConnectivityDp(store=store, interface_id="home-HmIP-RF"), True, True),
+        ],
     )
-    async def test_the_sensors_of_the_hazard_classes(self, central: Any, security_class: str, available: bool) -> None:
-        coordinator = central.hub_coordinator
-        coordinator._security_severity_dp = SimpleNamespace()
-        dp = coordinator._security_class_dp(security_class=security_class)
-        assert isinstance(dp, SecurityClassDp)
+    async def test_availability(self, central: Any, build: Any, without_daemon: bool, without_ccu: bool) -> None:
+        store = central._client.store
+        dp = build(store)
         assert dp.available is True
-        central._outage.active = True
-        assert dp.available is available
-
-
-class TestDetectors:
-    """Detectors are known from the daemon's classification alone."""
-
-    async def test_a_failed_read_keeps_what_is_known(self, central: Any) -> None:
-        known = central._outage.detector_unique_ids
-        assert known == {"loom_smoke_status", "loom_leak", _ALARM_CALC}
-        central._client.security.failing = True
-        await central._detectors.refresh()
-        assert central._outage.detector_unique_ids == known
-
-    async def test_a_corrected_classification_is_followed(self, central: Any) -> None:
-        central._client.security.sources = [_source(parameter="P_BATTERY", security_class="gas")]
-        await central._detectors.refresh()
-        assert central._outage.detector_unique_ids == {"loom_low_bat", _OTHER_CALC}
+        store.ccu_lost = True
+        assert dp.available is without_ccu
+        store.ccu_lost, store.daemon_lost = False, True
+        assert dp.available is without_daemon
 
 
 class TestRejectedCredential:
@@ -306,7 +300,7 @@ class TestRejectedCredential:
         assert status.degraded_interfaces == {"home-HmIP-RF": FailureReason.AUTH}
 
         await asyncio.sleep(_LIMIT * 3)
-        assert not any(_availability(central)[uid] for uid in _SAFETY)
+        assert not any(_availability(central)[uid] for uid in _ALL)
 
     async def test_names_its_cause_without_a_known_interface(self, central: Any) -> None:
         statuses = _record(central, event_type=SystemStatusChangedEvent)
@@ -343,7 +337,7 @@ class TestStart:
         central, _ = await _started(mock_daemon=mock_daemon, monkeypatch=monkeypatch, snapshots=[[]])
         try:
             await asyncio.sleep(_LIMIT * 3)
-            assert central._outage.active is True
+            assert central._client.store.daemon_lost is True
         finally:
             await central.stop()
         assert central._outage_task is None

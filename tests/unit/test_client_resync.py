@@ -75,6 +75,9 @@ class _Daemon:
         self.fail_snapshots = 0
         self.refuse_zones: set[str] = set()
         self.refuse_stream = False
+        self.refuse_status = 503
+        self.resume_answer: dict[str, Any] | None = None
+        self.interfaces: list[dict[str, Any]] = list(_SNAPSHOT["interfaces"])  # type: ignore[call-overload]
         self.refuse_cdps: dict[str, int] = {}
         self.cdps_refusal: Callable[[], web.Response] = lambda: self._problem(500, "internal", "broken device")
         self.requests: Counter[str] = Counter()
@@ -136,7 +139,7 @@ class _Daemon:
             "/info": {**_INFO, "capabilities": [*_INFO["capabilities"], "errors.problem_details.v1", "alarm.v1"]},  # type: ignore[misc]
             "/system/ccu": [{**_LITE_ENTRY, "readiness": {**_READY, "ready": self.ready}}],
             "/alarm/state": [],
-            "/interfaces": _SNAPSHOT["interfaces"],
+            "/interfaces": self.interfaces,
         }
         if path in answers:
             return web.json_response(answers[path])
@@ -154,7 +157,7 @@ class _Daemon:
 
     async def stream(self, request: web.Request) -> web.StreamResponse:
         if self.refuse_stream:
-            return web.Response(status=503)
+            return web.Response(status=self.refuse_status)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         await ws.send_json({"op": "hello", "epoch": "e1"})
@@ -163,6 +166,8 @@ class _Daemon:
                 self.subscribes.append(frame)
                 self.sockets.append(ws)
                 await ws.send_json({"op": "subscribed", "topics": frame["topics"]})
+                if "since" in frame and self.resume_answer is not None:
+                    await ws.send_json(self.resume_answer)
         if ws in self.sockets:
             self.sockets.remove(ws)
         return ws
@@ -301,10 +306,7 @@ async def test_the_waits_between_the_walks_grow_and_end_with_close(
     waits: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def sleep(delay: float) -> None:
-        if delay < 5:
-            await real_sleep(delay)
-            return
+    async def wait(delay: float) -> None:
         waits.append(delay)
         await real_sleep(0 if len(waits) < 5 else 60)
 
@@ -312,7 +314,7 @@ async def test_the_waits_between_the_walks_grow_and_end_with_close(
         raise RuntimeError("down")
 
     monkeypatch.setattr(client_module, "_REBOOTSTRAP_RETRY_SECONDS", (5.0, 15.0, 300.0))
-    monkeypatch.setattr(client_module.asyncio, "sleep", sleep)
+    client._wait_to_retry = wait  # type: ignore[method-assign]
     client.bootstrap = failing_bootstrap  # type: ignore[method-assign]
     await client._on_replay_lost(1)
     task = client._rebootstrap_task

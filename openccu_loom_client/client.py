@@ -295,6 +295,13 @@ class LoomClient:
         self._connected = False
         self._rebootstrap_hook: RebootstrapHook | None = None
         self._new_device_hook: NewDeviceHook | None = None
+        # Ends the wait before the next attempt of a failed re-bootstrap.
+        self._retry_rebootstrap = asyncio.Event()
+        # Set while the store holds what the daemon holds: no event of an
+        # outage is outstanding, and no walk that has to make up for one.
+        self._current = asyncio.Event()
+        self._current.set()
+        self._refusal_reported = False
         # Loop time the last replay-lost re-bootstrap finished, for the
         # cooldown that keeps a replay_lost / overflow burst from re-walking
         # the snapshot back-to-back (see _REBOOTSTRAP_COOLDOWN_SECONDS).
@@ -836,6 +843,7 @@ class LoomClient:
                 on_connection_state=self._on_connection_state,
                 on_heartbeat=self._on_heartbeat,
                 on_subscribed=self._on_subscribed,
+                on_replay_done=self._on_replay_done,
             )
             await self._ws.start()
         else:
@@ -850,15 +858,13 @@ class LoomClient:
         """Subscribe the store and this client to the bus the stream is dispatched on."""
         # Bridge: WS events → store apply_*
         #
-        # Cancel any group a previous start_events() left behind first. The
-        # idempotence guard above only holds while the dispatch task is alive,
-        # and the one path that ends it without close() — the WS transport
-        # giving up on a rejected credential — is exactly the one where a
-        # caller retries start_events() as its recovery. Re-assigning the
-        # attribute without cancelling leaves the old subscriptions live on the
-        # bus, so every event would be applied to the store twice.
+        # A start_events() after the WS transport gave up on a rejected
+        # credential finds the group of the first one. It stays: a second group
+        # would apply every event twice, and a new one would be served after
+        # the consumers that subscribed meanwhile, which would then read the
+        # store before the event reached it.
         if self._wire_group is not None:
-            self._wire_group.cancel()
+            return
         self._wire_group = self._bus.create_subscription_group(name="loom-client-wire")
         bind_ws_events_to_store(bus=self._bus, store=self._store, group=self._wire_group)
         # The bridge only seeds a stub for a freshly-paired device; the
@@ -1203,7 +1209,12 @@ class LoomClient:
         REST round trip inline there would sit inside the inbound-ping deadline.
         """
         self._connected = connected
-        if not connected:
+        # Until the replay or a walk has made up for the gap.
+        self._current.clear()
+        if connected:
+            self._refusal_reported = False
+            self._retry_rebootstrap.set()
+        else:
             self._subscribed = False
         if connected and not self._closing:
             self._spawn_background(coro=self._recheck_contract(), name="openccu-loom-recheck-contract")
@@ -1239,10 +1250,12 @@ class LoomClient:
         """
         self._subscribed = False
         self._subscribe_settled.set()
-        _LOGGER.error(
+        _LOGGER.log(
+            logging.DEBUG if self._refusal_reported else logging.ERROR,
             "the daemon rejected this client's credential — the event stream has stopped; "
             "provide a fresh credential and call start_events() again",
         )
+        self._refusal_reported = True
         await self._bus.publish(event=new_auth_failed_event(reason="credential_rejected"))
 
     async def _on_subscribed(self, resumed: bool, /) -> None:
@@ -1256,8 +1269,31 @@ class LoomClient:
         """
         self._subscribed = True
         self._subscribe_settled.set()
-        if not resumed and self._snapshot_requested:
+        if resumed:
+            return  # the replay, or its loss, says when the store is current
+        if self._snapshot_requested:
             await self._on_replay_lost(-1)
+        else:
+            self._current.set()
+
+    async def _on_replay_done(self) -> None:
+        """Note that a resumed connection delivered what was missed; a walk still due comes on top."""
+        if self._rebootstrap_task is None or self._rebootstrap_task.done():
+            self._current.set()
+
+    @property
+    def is_current(self) -> bool:
+        """
+        Report whether the store holds what the daemon holds.
+
+        ``False`` from a connection change on, until the daemon has replayed
+        the events of the gap or the model has been read again.
+        """
+        return self._current.is_set()
+
+    async def wait_until_current(self) -> None:
+        """Wait until :attr:`is_current`."""
+        await self._current.wait()
 
     async def _on_replay_lost(self, oldest_seq: int, /) -> None:
         """
@@ -1287,6 +1323,7 @@ class LoomClient:
             self._loss_while_holding = oldest_seq
             return
         self._lost_since_snapshot = True
+        self._retry_rebootstrap.set()
         if self._rebootstrap_task is not None and not self._rebootstrap_task.done():
             # Expected de-dup, not an error: a full-snapshot re-bootstrap is
             # already running and either subsumes this loss or, when it has its
@@ -1360,11 +1397,13 @@ class LoomClient:
 
         A failed walk is repeated after a wait (:data:`_REBOOTSTRAP_RETRY_SECONDS`),
         because the store stays outdated until one succeeds and the transport
-        reports a loss only once. :meth:`close` ends it.
+        reports a loss only once. A new connection or another loss ends the
+        wait: the daemon may be back. :meth:`close` ends it all.
         """
         attempt = 0
         try:
             while True:
+                self._retry_rebootstrap.clear()
                 try:
                     await self._rebootstrap_once()
                     break
@@ -1378,7 +1417,7 @@ class LoomClient:
                         err,
                         exc_info=attempt == 1,
                     )
-                    await asyncio.sleep(delay)
+                    await self._wait_to_retry(delay)
         finally:
             # Stamp completion (success or cancellation) so the cooldown in
             # _on_replay_lost spaces out the next walk. On a cancelled walk
@@ -1393,6 +1432,13 @@ class LoomClient:
                 self._run_deferred_rebootstrap(_REBOOTSTRAP_COOLDOWN_SECONDS),
                 name="openccu-loom-rebootstrap-deferred",
             )
+        elif self._connected:
+            self._current.set()
+
+    async def _wait_to_retry(self, delay: float, /) -> None:
+        """Wait ``delay`` seconds, or until a new connection or another loss makes an attempt worthwhile."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._retry_rebootstrap.wait(), delay)
 
     async def _rebootstrap_once(self) -> None:
         """

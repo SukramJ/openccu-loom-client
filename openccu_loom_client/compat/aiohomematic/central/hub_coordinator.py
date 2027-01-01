@@ -71,7 +71,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from openccu_loom_client.client import LoomClient
-    from openccu_loom_client.compat.aiohomematic.model.outage import OutageState
     from openccu_loom_client.events import SubscriptionGroup
     from openccu_loom_client.wire.rest import ProgramSummary, SysvarSummary
 
@@ -106,12 +105,9 @@ class _HubCoordinator:
         *,
         client: LoomClient,
         ha_bus: AioEventBus,
-        outage: OutageState | None = None,
     ) -> None:
         self._client = client
         self._ha_bus = ha_bus
-        # Handed to the security class sensors, see model/outage.py.
-        self._outage = outage
         # Per-central hub singletons, built on the first
         # fetch_hub_singleton_data(); what could not be read then follows
         # with a later one.
@@ -484,7 +480,6 @@ class _HubCoordinator:
         self._security_fault_report_dp.update_report(report=snapshot.last_fault)
         for state in snapshot.classes or ():
             dp = SecurityClassDp(store=store, security_class=str(state.class_))
-            dp._outage = self._outage
             dp.update_class(
                 active=bool(state.active),
                 severity=str(state.severity) if getattr(state, "severity", None) is not None else None,
@@ -682,7 +677,6 @@ class _HubCoordinator:
             # No Security & Safety domain on this daemon at all.
             return None
         dp = SecurityClassDp(store=self._client.store, security_class=security_class)
-        dp._outage = self._outage
         if self._entity_names:
             dp.apply_entity_names(entries=self._entity_names)
         self._security_class_dps[security_class] = dp

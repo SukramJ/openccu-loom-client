@@ -299,7 +299,15 @@ class TestGarageDoorModeRefresh:
         )
         bus = EventBus()
         install_refresh_bridge(
-            group=bus.create_subscription_group(name="t"), store=store, ha_bus=ha_bus, central_name="home"
+            group=bus.create_subscription_group(name="t"),
+            store=store,
+            ha_bus=ha_bus,
+            central_name="home",
+            layered_data_points=lambda address: [
+                cdp.door_mode
+                for cdp in store.custom_data_points_of(address=address)
+                if isinstance(cdp, CustomDpGarage) and cdp.door_mode is not None
+            ],
         )
         return bus, looper, seen
 

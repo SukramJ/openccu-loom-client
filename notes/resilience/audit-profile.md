@@ -20,15 +20,15 @@ are what it has to survive.
 
 ## State
 
-| State                                            | Where it is kept                  | Written when            | Can it be recreated                      | Version mark                        | Code                                                   |
-| ------------------------------------------------ | --------------------------------- | ----------------------- | ---------------------------------------- | ----------------------------------- | ------------------------------------------------------ |
-| Unique ids of entities and hub entities          | entity registry of Home Assistant | an entity is created    | no, a changed id is a new entity         | none, golden fixtures hold the form | `canonical.py`, `compat/aiohomematic/model/`           |
-| Serial of the CCU, part of some of these ids     | config entry of homematicip_local | setup of the entry      | yes, from the daemon                     | version of the entry                | `canonical.py` (`serial_suffix`), `central/adapter.py` |
-| Credential and address of the daemon             | config entry of homematicip_local | setup, reauthentication | by a person                              | version of the entry                | `config.py`, `auth.py`                                 |
-| Model: devices, values, variables, programs      | memory                            | bootstrap, every event  | yes, one `GET /snapshot`                 | none                                | `store.py` (`LoomStore`)                               |
-| Hub entities, schedules, event groups, detectors | memory                            | start, 300 s reconcile  | yes, from the daemon                     | none                                | `compat/aiohomematic/central/`                         |
-| Position in the event stream                     | memory                            | every event             | yes, a lost one leads to a new bootstrap | epoch of the daemon's hello         | `transport/ws.py`                                      |
-| Announced and declined held devices              | memory                            | inbox event             | yes, from `GET /inbox`                   | none                                | `central/held_devices.py` (`HeldDeviceAnnouncer`)      |
+| State                                        | Where it is kept                  | Written when            | Can it be recreated                      | Version mark                        | Code                                                   |
+| -------------------------------------------- | --------------------------------- | ----------------------- | ---------------------------------------- | ----------------------------------- | ------------------------------------------------------ |
+| Unique ids of entities and hub entities      | entity registry of Home Assistant | an entity is created    | no, a changed id is a new entity         | none, golden fixtures hold the form | `canonical.py`, `compat/aiohomematic/model/`           |
+| Serial of the CCU, part of some of these ids | config entry of homematicip_local | setup of the entry      | yes, from the daemon                     | version of the entry                | `canonical.py` (`serial_suffix`), `central/adapter.py` |
+| Credential and address of the daemon         | config entry of homematicip_local | setup, reauthentication | by a person                              | version of the entry                | `config.py`, `auth.py`                                 |
+| Model: devices, values, variables, programs  | memory                            | bootstrap, every event  | yes, one `GET /snapshot`                 | none                                | `store.py` (`LoomStore`)                               |
+| Hub entities, schedules, event groups        | memory                            | start, 300 s reconcile  | yes, from the daemon                     | none                                | `compat/aiohomematic/central/`                         |
+| Position in the event stream                 | memory                            | every event             | yes, a lost one leads to a new bootstrap | epoch of the daemon's hello         | `transport/ws.py`                                      |
+| Announced and declined held devices          | memory                            | inbox event             | yes, from `GET /inbox`                   | none                                | `central/held_devices.py` (`HeldDeviceAnnouncer`)      |
 
 The package writes no file.
 
@@ -43,13 +43,13 @@ The package writes no file.
 
 ## Dependencies
 
-| Needs                      | If it is gone at start                                                      | If it goes while running                                                                           | Code                                                  |
-| -------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Daemon, REST               | `connect()` raises, the host tries again                                    | each request fails within 30 s; reads and repeatable writes are tried up to three times            | `transport/http.py`                                   |
-| Daemon, event stream       | the start goes on, the stream is opened in the background                   | reconnect after 0.5 to 30 s with jitter, without end; degraded after 15 s, long outage after 300 s | `transport/ws.py`, `central/adapter.py`               |
-| CCU behind the daemon      | waits for readiness, then starts with what is there; resync when it arrives | the daemon reports devices unavailable and raises a diagnosis                                      | `client.py` (`wait_until_ready`), `bridge.py`         |
-| Valid credential           | `connect()` raises                                                          | the stream ends, the cause is reported for a reauthentication                                      | `client.py`, `central/adapter.py` (`_on_auth_failed`) |
-| aiohomematic, openccu-data | import fails                                                                | -                                                                                                  | `requirements.txt`, exact pins                        |
+| Needs                      | If it is gone at start                                                      | If it goes while running                                                                           | Code                                                   |
+| -------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Daemon, REST               | `connect()` raises, the host tries again                                    | each request fails within 30 s; reads and repeatable writes are tried up to three times            | `transport/http.py`                                    |
+| Daemon, event stream       | the start goes on, the stream is opened in the background                   | reconnect after 0.5 to 30 s with jitter, without end; degraded after 15 s, long outage after 300 s | `transport/ws.py`, `central/adapter.py`                |
+| CCU behind the daemon      | waits for readiness, then starts with what is there; resync when it arrives | the daemon reports devices unavailable; hub entities follow its central state                      | `client.py` (`wait_until_ready`), `central/adapter.py` |
+| Valid credential           | `connect()` raises                                                          | the cause is reported for a reauthentication; the stream is tried again every 300 s                | `client.py`, `central/adapter.py` (`_on_auth_failed`)  |
+| aiohomematic, openccu-data | import fails                                                                | -                                                                                                  | `requirements.txt`, exact pins                         |
 
 ## Promises
 
@@ -82,7 +82,10 @@ The package writes no file.
 | ------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------- |
 | `tests/unit/test_ws_transport.py`                       | reconnect, cursor, epoch, overflow, missing ping, bad frames              | repeated cycles over a long time          |
 | `tests/unit/test_client_resync.py`                      | lost events, failed walk, deletion meanwhile, flood of devices, `close()` | the compat layer on top                   |
-| `tests/unit/test_compat_outage.py`                      | 5 minute rule, rejected credential                                        | hub entities while only the CCU is gone   |
+| `tests/unit/test_compat_outage.py`                      | 5 minute rule, rejected credential                                        | a real connection                         |
+| `tests/unit/test_resilience_outage.py`                  | return of the daemon, CCU lost behind it, credential refused for a while  | a real daemon that is restarted           |
+| `tests/unit/test_resilience_update.py`                  | another daemon after a reconnect, answers this version cannot read        | every released daemon version             |
+| `tests/unit/test_resilience_long_run.py`                | model rebuilds, devices paired at runtime, start that fails, stop         | months of running                         |
 | `tests/unit/test_contract_parity.py`, `tests/fixtures/` | unique ids equal those of the daemon                                      | ids of an earlier release of this package |
 | `tests/e2e/` (`e2e.yaml`)                               | a real daemon: handshake, events, devices, hub                            | killing and restarting the daemon         |
 
@@ -99,6 +102,6 @@ The package writes no file.
 | #   | Slice (event, process)                                                      | Files                                                                                                          | Catalogue topics | Last audit |
 | --- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------- | ---------- |
 | 1   | Update of the client or of the daemon; identities stay                      | `canonical.py`, `compat/aiohomematic/model/` (ids), `transport/http.py` (contract), `wire/`, `events/types.py` | A, I             | -          |
-| 2   | Outage and return of the daemon, of its CCU, of the credential              | `transport/ws.py`, `client.py`, `bridge.py`, `compat/aiohomematic/central/`, `model/outage.py`                 | E, I, M          | -          |
+| 2   | Outage and return of the daemon, of its CCU, of the credential              | `transport/ws.py`, `client.py`, `bridge.py`, `compat/aiohomematic/central/`                                    | E, I, M          | -          |
 | 3   | Start that fails halfway, stop, reload; months of running                   | `client.py`, `central/adapter.py`, `held_devices.py`, `events/bus.py`, `store.py`                              | D, F, G, H, M    | -          |
 | 4   | Commands and long calls during an outage (write, backup, firmware, pairing) | `transport/http.py`, `operations/`, `compat/aiohomematic/model/custom/`, `pairing.py`, `boxpairing.py`         | C, E, M          | -          |

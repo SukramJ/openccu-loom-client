@@ -57,8 +57,7 @@ port and writes no files of its own.
   other command the daemon's audit log shows the account of the integration;
   Home Assistant's own logbook has the user. No right depends on it.
 - An outage of the connection of up to 5 minutes keeps the last states. After
-  that locks, garage doors, alarm panels and smoke, water and gas detectors are
-  not available; everything else keeps its last state.
+  that every entity is unavailable, except the sensors of the connection itself.
 - With plain HTTP a pairing code cannot show that somebody is on the path.
 
 ## Checks that already run

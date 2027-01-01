@@ -38,7 +38,7 @@ from openccu_loom_client.exceptions import LoomNotFoundError
 if TYPE_CHECKING:
     from openccu_loom_client.client import LoomClient
     from openccu_loom_client.compat.aiohomematic._upstream import EventBus as AioEventBus
-    from openccu_loom_client.events import ConnectionStateChangedEvent, DiagnosisChangedEvent
+    from openccu_loom_client.events import DiagnosisChangedEvent
     from openccu_loom_client.wire.rest import Diagnosis
 
 _LOGGER: Final = logging.getLogger(__name__)
@@ -116,11 +116,6 @@ class DiagnosisTracker:
         async with self._lock:
             if self._set.apply(change):
                 await self._publish(changes=(change,))
-
-    async def on_connection_state_changed(self, event: ConnectionStateChangedEvent, /) -> None:
-        """Re-read the open set once the event stream is back: broadcasts may have been missed."""
-        if event.connected:
-            await self.sync()
 
     async def _publish(self, *, changes: tuple[DiagnosisObject, ...]) -> None:
         if not changes:

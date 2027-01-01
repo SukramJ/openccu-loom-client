@@ -604,11 +604,13 @@ class TestResilience:
         await events.__anext__()  # qsize 3 → 2, still latched
         await events.__anext__()  # qsize 2 → 1 (≤ low-water) → latch clears
         assert transport._overflowing is False
+        # What was dropped after the first report is newer than its snapshot.
+        assert resyncs == [-1, -1]
 
-        # A brand-new overflow must force a second resync.
+        # A brand-new overflow must force another resync.
         for i in range(5, 10):
             await transport._handle_text(raw=_envelope(seq=i))
-        assert resyncs == [-1, -1]
+        assert resyncs == [-1, -1, -1]
         assert transport._overflowing is True
 
         await events.aclose()
