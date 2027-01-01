@@ -38,6 +38,7 @@
     "GET /audit",
     "GET /backups",
     "GET /backups/storage",
+    "GET /backups/{}",
     "GET /devices",
     "GET /devices/{}",
     "GET /devices/{}/audit",

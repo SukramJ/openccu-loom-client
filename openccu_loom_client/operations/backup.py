@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from openccu_loom_client.operations._base import _OperationsBase, path_segment
-from openccu_loom_client.wire.rest import BackupEntry, BackupStorageInfo
+from openccu_loom_client.wire.rest import BackupEntry, BackupRun, BackupStorageInfo
 
 
 class BackupOperations(_OperationsBase):
@@ -25,6 +25,19 @@ class BackupOperations(_OperationsBase):
         """Trigger a CCU backup. Wire: ``POST /backups``."""
         payload = await self._transport.request(method="POST", path="/backups", allow_retry=False)
         return dict(payload or {})
+
+    async def get_backup_run(self, *, backup_id: str) -> BackupRun:
+        """
+        Report how the backup :meth:`trigger_backup` named is going, or went.
+
+        Wire: ``GET /backups/{id}`` (admin, daemon api ≥ 21.31.0). ``state`` is
+        ``running``, ``succeeded`` — ``backup`` is then the stored archive — or
+        ``failed``, with ``error``. An older daemon answers 404 or 405. A
+        daemon that serves the route answers 404 for a backup it does not
+        know: never started, deleted, or lost with a restart while it ran.
+        """
+        payload = await self._transport.request(method="GET", path=f"/backups/{path_segment(backup_id)}")
+        return BackupRun.model_validate(payload or {})
 
     async def list_backups(self) -> list[BackupEntry]:
         """List locally stored backups (``GET /backups`` returns a JSON array of ``BackupEntry``)."""

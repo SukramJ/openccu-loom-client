@@ -1,3 +1,13 @@
+# Version 2027.1.1 (unreleased)
+
+With OpenCCU-Loom from api 21.32.0 on; an older daemon is used as before:
+
+- A backup that fails on the daemon is reported at once, with the daemon's
+  reason in the log, instead of after more than six minutes.
+- **Pairing survives a lost answer.** The token is fetched again, and the client
+  confirms to the daemon that it arrived. A token that never arrived is revoked
+  there instead of staying valid without an owner.
+
 # Version 2027.1.0 (unreleased)
 
 Update of the daemon, and a daemon that was not ready at the start:

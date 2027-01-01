@@ -97,6 +97,11 @@ class Capability(StrEnum):
     #: breaking change.
     ADDON_SELF_UPDATE = "addon_self_update"
 
+    #: With :attr:`AUTH_PAIRING`, from api 21.32.0 on: a program that pairs can
+    #: announce that it confirms its token
+    #: (:func:`~openccu_loom_client.pairing.start_pairing` does).
+    PAIRING_CONFIRM = "pairing.confirm.v1"
+
     # Login paths (the daemon's ADR 0081): one ``auth.<name>.v1`` token per
     # way of signing in the daemon has wired, so a client offers a person
     # only the paths listed. :func:`login_paths` turns them into the short
