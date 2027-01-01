@@ -53,15 +53,17 @@ The package writes no file.
 
 ## Promises
 
-| Event                                   | What the documentation promises                                                                                                 | Where                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| Connection lost for less than 15 s      | nothing is shown                                                                                                                | `central/adapter.py`               |
-| Connection lost for less than 5 minutes | last values stay, the central is degraded                                                                                       | `notes/reconnect-recovery.md`      |
-| Connection lost for 5 minutes or longer | decided on 2027-01-01: every entity is unavailable until the connection returns; only the sensors of the connection itself stay | this page                          |
-| Daemon runs, CCU lost                   | decided on 2027-01-01: devices and hub entities unavailable at once; only the sensors of the connection itself stay             | documentation of homematicip_local |
-| Events missed                           | replayed, or the whole model is read again; a failed read is repeated until it succeeds                                         | `changelog.md` 2026.12.21          |
-| Button press, ACTION parameter          | sent at most once; an unknown outcome is an error                                                                               | `changelog.md` 2026.12.21          |
-| Something deleted during the outage     | removed after it                                                                                                                | `changelog.md` 2026.12.21          |
+| Event                                   | What the documentation promises                                                                                                 | Where                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Connection lost for less than 15 s      | nothing is shown                                                                                                                | `central/adapter.py`                    |
+| Connection lost for less than 5 minutes | last values stay, the central is degraded                                                                                       | `notes/reconnect-recovery.md`           |
+| Connection lost for 5 minutes or longer | decided on 2027-01-01: every entity is unavailable until the connection returns; only the sensors of the connection itself stay | this page                               |
+| Daemon runs, CCU lost                   | decided on 2027-01-01: devices and hub entities unavailable at once; only the sensors of the connection itself stay             | documentation of homematicip_local      |
+| Events missed                           | replayed, or the whole model is read again; a failed read is repeated until it succeeds                                         | `changelog.md` 2026.12.21               |
+| Button press, ACTION parameter          | sent at most once; an unknown outcome is an error                                                                               | `changelog.md` 2026.12.21               |
+| Something deleted during the outage     | removed after it                                                                                                                | `changelog.md` 2026.12.21               |
+| Garage door stopped on its way          | the commanded mode ends after 2 minutes                                                                                         | `compat/aiohomematic/model/combined.py` |
+| Backup made for Home Assistant          | decided on 2027-01-01: deleted on the daemon after a complete download, otherwise kept                                          | `central/adapter.py`                    |
 
 ## Growth
 
@@ -92,16 +94,11 @@ The package writes no file.
 
 ## Accepted by decision
 
-| Limit                                                                                                                 | Where it is recorded                          |
-| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Values stay up to 5 minutes after the connection broke                                                                | this page, `notes/reconnect-recovery.md`      |
-| A readiness wait that runs out is no error, the resync follows                                                        | `notes/reconnect-recovery.md`                 |
-| No reconnect loop for REST                                                                                            | `notes/reconnect-recovery.md`                 |
-| A command made of two requests (blind position and tilt, on-time and on, duration) names no half that was carried out | this page; the states shown follow the device |
-| A repeatable write (a plain value, not an ACTION) is repeated after a 502, so the CCU can see it up to three times    | this page                                     |
-| A pairing attempt ends with one poll that fails; the person starts a new one                                          | this page                                     |
-| A daemon replaced by an incompatible one while connected is logged, not raised                                        | this page                                     |
-| The mode of a garage door ends 2 minutes after the command when the door reports no end position                      | `compat/aiohomematic/model/combined.py`       |
+| Limit                                                          | Where it is recorded                     |
+| -------------------------------------------------------------- | ---------------------------------------- |
+| Values stay up to 5 minutes after the connection broke         | this page, `notes/reconnect-recovery.md` |
+| A readiness wait that runs out is no error, the resync follows | `notes/reconnect-recovery.md`            |
+| No reconnect loop for REST                                     | `notes/reconnect-recovery.md`            |
 
 ## Slices
 
