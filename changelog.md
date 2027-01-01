@@ -1,4 +1,4 @@
-# Version 2027.1.0 (unreleased)
+# Version 2027.1.0 (2027-01-01)
 
 Update of the daemon, and a daemon that was not ready at the start:
 
