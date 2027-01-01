@@ -29,6 +29,7 @@ announces it again once the consumer has had time to leave that window.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Final
@@ -134,6 +135,24 @@ class HeldDeviceAnnouncer:
         self._announced.discard(address)
         self._declined.add(address)
         self._schedule_resync()
+
+    def offer_again(self, *, addresses: Iterable[str]) -> None:
+        """Have the addresses announced again after the delay, those among them that were announced."""
+        for address in addresses:
+            if address in self._announced:
+                self.decline(address=address)
+
+    async def is_accepted(self, *, address: str) -> bool:
+        """Return whether the inbox lists an address as accepted and waiting for its release; ``False`` if unread."""
+        try:
+            entries = await self._client.hub.list_inbox_devices()
+        except Exception:
+            _LOGGER.debug("reading the inbox after a lost accept failed", exc_info=True)
+            return False
+        return any(
+            entry.address == address and entry.awaiting_release and self.matches_central(central=entry.central)
+            for entry in entries
+        )
 
     async def aclose(self) -> None:
         """Cancel a scheduled re-sync and wait for it to finish."""

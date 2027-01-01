@@ -85,7 +85,7 @@ class CustomDataPointsOperations(_OperationsBase):
         # parameters — turn_on, a cover's open, a siren's stop. Nothing
         # noticed because nothing called this until the store started
         # delegating to it; the store had always sent `{}` and said why.
-        with ccu_write():
+        with ccu_write(once=True):
             await self._transport.request(
                 method="POST",
                 path=f"/devices/{path_segment(address)}/cdps/{path_segment(name)}/{path_segment(operation)}",

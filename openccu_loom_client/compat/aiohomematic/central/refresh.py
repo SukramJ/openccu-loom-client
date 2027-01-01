@@ -490,6 +490,8 @@ def _wire_schedules(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEv
         try:
             await wp_dp.reload_schedule()
         except Exception:
+            # The next edit writes the whole schedule; it must not write this one.
+            wp_dp.mark_schedule_outdated()
             _LOGGER.debug("schedule reload failed for %s:%s", p.device_address, p.channel, exc_info=True)
             return
         await ha_bus.publish(

@@ -13,12 +13,14 @@ from typing import TYPE_CHECKING, Any, Final, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 
+import aiohttp
 from pydantic import BaseModel, ValidationError
 
 from openccu_loom_client.exceptions import (
     LoomConflictError,
     LoomPathSegmentError,
     LoomSupersededError,
+    LoomTransportError,
     LoomWriteOutcomeUnknownError,
 )
 
@@ -83,7 +85,7 @@ def once_headers() -> dict[str, str]:
 
 
 @contextmanager
-def ccu_write() -> Iterator[None]:
+def ccu_write(*, once: bool = False) -> Iterator[None]:
     """
     Raise the 409 of a write to the CCU as :class:`LoomSupersededError`.
 
@@ -95,10 +97,21 @@ def ccu_write() -> Iterator[None]:
     A write sent with :func:`once_headers` can meet itself: the daemon
     answers 409 when the connection was lost and the write arrived again while
     the first one was still running. That is
-    :class:`LoomWriteOutcomeUnknownError`.
+    :class:`LoomWriteOutcomeUnknownError`. So is, for a write sent ``once``,
+    an answer that did not come in time or a connection that ended before it.
     """
     try:
         yield
+    except LoomTransportError as err:
+        # A connection that never came about is no lost answer.
+        if (
+            not once
+            or not isinstance(err.__cause__, (TimeoutError, aiohttp.ServerDisconnectedError))
+            or isinstance(err.__cause__, aiohttp.ConnectionTimeoutError)
+        ):
+            raise
+        msg = f"the daemon did not answer the write; whether it took effect is not known ({err})"
+        raise LoomWriteOutcomeUnknownError(msg) from err
     except LoomConflictError as err:
         if err.status != HTTPStatus.CONFLICT:
             raise

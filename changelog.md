@@ -43,6 +43,22 @@ Outage of the daemon or of the CCU:
 - A long outage writes a line to the log every ten minutes instead of two per
   minute.
 
+Commands and long calls:
+
+- **A backup taken from Home Assistant is deleted on the daemon after it was
+  downloaded completely.** Until now every one of them stayed there. Backups
+  taken elsewhere are not touched.
+- A backup may take as long as the daemon allows (six minutes, before: four),
+  and one the daemon never answers for no longer blocks for up to an hour.
+- A new device whose confirmation failed is offered again after two minutes.
+- The mode of a garage door that was stopped on its way becomes unknown after
+  two minutes instead of showing the last command for good.
+- A change of a schedule no longer overwrites a newer one that could not be
+  read.
+- A command without an answer in time says that its outcome is not known
+  (`LoomWriteOutcomeUnknownError`).
+- Deleting a device the daemon no longer knows counts as done.
+
 # Version 2026.12.21 (2026-12-31)
 
 Behaviour that changes for users of Home Assistant:

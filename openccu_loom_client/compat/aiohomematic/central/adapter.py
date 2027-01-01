@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+import contextlib
 import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -139,6 +140,7 @@ from openccu_loom_client.exceptions import (
     LoomNotFoundError,
     LoomRateLimitedError,
     LoomServiceUnreadyError,
+    LoomTransportError,
     LoomUnusableAnswerError,
     LoomUpstreamUnavailableError,
 )
@@ -189,12 +191,12 @@ _PREFLIGHT_CAPABILITIES: Final = (Capability.REST, Capability.PROBLEM_DETAILS)
 # discovering as silently stale entities.
 _LIFECYCLE_CAPABILITIES: Final = (*_PREFLIGHT_CAPABILITIES, Capability.WS_BROADCASTS)
 
-# create_backup_and_download poll window: the daemon's POST /backups is async
-# (returns a job id; the archive appears in GET /backups once the CCU produces
-# it). Poll at this cadence up to this many times before giving up — a CCU
-# backup usually completes within a couple of minutes.
+# create_backup_and_download: POST /backups answers with an id at once, the
+# archive appears in GET /backups when the CCU has produced it. The daemon gives
+# a run six minutes (``backupRunTimeout``, internal/central/adapter/stubs.go);
+# the limit here lies past that, and holds whatever the single polls take.
 _CREATE_BACKUP_POLL_INTERVAL_S: Final = 2.0
-_CREATE_BACKUP_POLL_ATTEMPTS: Final = 120
+_CREATE_BACKUP_LIMIT_S: Final = 390.0
 
 # Slow reconcile cadence. Every hub singleton is now push-driven (see
 # _HubCoordinator.install_push_routing — system_update included since daemon
@@ -401,9 +403,13 @@ class _DeviceCoordinator:
         routes by address alone, so interface_id is accepted for call-shape
         parity and unused. HA's device-removal hook calls exactly this
         shape (homematicip_local __init__.py).
+
+        A device the daemon does not know is gone, which is what was asked
+        for: the answer to a first request may have been lost.
         """
         del interface_id
-        await self._client.devices.delete_device(address=device_address)
+        with contextlib.suppress(LoomNotFoundError):
+            await self._client.devices.delete_device(address=device_address)
 
     async def refresh_firmware_data(self) -> None:
         # The daemon owns the firmware cache; its firmware sweep re-reads the
@@ -445,7 +451,9 @@ class _DeviceCoordinator:
 
         A failed release after a successful accept raises: the device is then
         built but still withheld on the daemon, and a consumer that reported
-        success would leave it there with nothing pointing at it.
+        success would leave it there with nothing pointing at it. A failure
+        before that raises too, and the devices still held are announced again
+        after a delay: the consumer has dropped its question by then.
         ``interface_id`` is accepted for call-shape parity; the daemon routes
         by address alone.
         """
@@ -453,7 +461,12 @@ class _DeviceCoordinator:
         names = address_names or {}
         if not names:
             return
-        held = await self._held_devices.held_addresses()
+        try:
+            held = await self._held_devices.held_addresses()
+        except BaseLoomException:
+            self._held_devices.offer_again(addresses=names)
+            raise
+        waiting = [address for address in names if address in held]
         for address, name in names.items():
             if address not in held:
                 if name:
@@ -467,7 +480,11 @@ class _DeviceCoordinator:
                 _LOGGER.debug("held device %s confirmed without a name; left held, announced again later", address)
                 self._held_devices.decline(address=address)
                 continue
-            await self._client.devices.accept_device(address=address, name=name)
+            try:
+                await self._accept(address=address, name=name)
+            except BaseLoomException:
+                self._held_devices.offer_again(addresses=waiting[waiting.index(address) :])
+                raise
             try:
                 await self._client.devices.release_device(address=address)
             except BaseLoomException as err:
@@ -476,6 +493,14 @@ class _DeviceCoordinator:
                     f"on the daemon until it is released there: {err}"
                 )
                 raise BaseLoomException(msg) from err
+
+    async def _accept(self, *, address: str, name: str) -> None:
+        """Accept a held device; an accept whose answer was lost, but which the inbox shows done, counts."""
+        try:
+            await self._client.devices.accept_device(address=address, name=name)
+        except LoomTransportError:
+            if not await self._held_devices.is_accepted(address=address):
+                raise
 
 
 class _QueryFacade:
@@ -2750,6 +2775,9 @@ class LoomCentralAdapter:
             self._refresh_group.cancel()
             self._refresh_group = None
         self._looper.cancel_tasks()
+        for data_point in self._extra_data_points.values():
+            if isinstance(data_point, CombinedGarageDoorModeDp):
+                data_point.stop_waiting()
         for pending in (self._degraded_task, self._outage_task, self._catch_up_task, self._refused_task):
             if pending is not None:
                 pending.cancel()
@@ -2793,8 +2821,10 @@ class LoomCentralAdapter:
         The daemon's ``POST /backups`` is asynchronous: it returns a job id and
         the archive appears in ``GET /backups`` once the CCU has produced it.
         This triggers the backup, waits for that id to surface, then downloads
-        the archive. Returns ``None`` if the backup could not be created,
-        did not complete within the poll window, or failed to download.
+        the archive and deletes it from the daemon. Returns ``None`` if the
+        backup could not be created, did not complete within
+        :data:`_CREATE_BACKUP_LIMIT_S`, or failed to download; it then stays on
+        the daemon, as does every backup this call did not trigger.
         """
         try:
             trigger = await self._client.backup.trigger_backup()
@@ -2811,31 +2841,54 @@ class LoomCentralAdapter:
         if not backup_id:
             _LOGGER.warning("create_backup: daemon returned no backup id")
             return None
-        entry: BackupEntry | None = None
-        for _ in range(_CREATE_BACKUP_POLL_ATTEMPTS):
-            try:
-                entry = next(
-                    (item for item in await self._client.backup.list_backups() if item.id == backup_id),
-                    None,
-                )
-                if entry is not None:
-                    break
-            except Exception:  # noqa: BLE001 — a transient list failure just retries
-                _LOGGER.debug("create_backup: backup-list poll failed, retrying")
-            await asyncio.sleep(_CREATE_BACKUP_POLL_INTERVAL_S)
-        else:
+        try:
+            async with asyncio.timeout(_CREATE_BACKUP_LIMIT_S):
+                entry = await self._wait_for_backup(backup_id=backup_id)
+        except TimeoutError:
             _LOGGER.warning(
-                "create_backup: backup %s did not complete within %.0fs",
+                "create_backup: backup %s did not complete within %.0fs; if it still does, it stays on the daemon",
                 backup_id,
-                _CREATE_BACKUP_POLL_ATTEMPTS * _CREATE_BACKUP_POLL_INTERVAL_S,
+                _CREATE_BACKUP_LIMIT_S,
             )
             return None
         try:
             content = await self._client.backup.download_backup(backup_id=backup_id)
         except Exception:  # noqa: BLE001 — a failed download is reported as None
-            _LOGGER.warning("create_backup: download of %s failed", backup_id)
+            _LOGGER.warning("create_backup: download of %s failed; it stays on the daemon", backup_id)
             return None
+        if len(content) != entry.bytes:
+            _LOGGER.warning(
+                "create_backup: %s has %d bytes, %d arrived; it stays on the daemon",
+                backup_id,
+                entry.bytes,
+                len(content),
+            )
+            return None
+        await self._delete_downloaded_backup(backup_id=backup_id)
         return BackupData(filename=self._archive_filename(entry=entry), content=content)
+
+    async def _wait_for_backup(self, *, backup_id: str) -> BackupEntry:
+        """Poll the daemon's list until the archive is in it; the caller sets the limit."""
+        while True:
+            try:
+                for entry in await self._client.backup.list_backups():
+                    if entry.id == backup_id:
+                        return entry
+            except Exception:  # noqa: BLE001 — a transient list failure just retries
+                _LOGGER.debug("create_backup: backup-list poll failed, retrying")
+            await asyncio.sleep(_CREATE_BACKUP_POLL_INTERVAL_S)
+
+    async def _delete_downloaded_backup(self, *, backup_id: str) -> None:
+        """
+        Delete the archive this client had made and holds completely now.
+
+        Nothing else removes it: the daemon prunes only with a backup schedule
+        of its own. The download counts also when this fails.
+        """
+        try:
+            await self._client.backup.delete_backup(backup_id=backup_id)
+        except Exception as err:  # noqa: BLE001 — the backup itself succeeded
+            _LOGGER.warning("create_backup: %s was downloaded but stays on the daemon: %s", backup_id, err)
 
     def _archive_filename(self, *, entry: BackupEntry | None) -> str:
         """

@@ -190,6 +190,9 @@ class WeekProfileDp(_ScheduleEntityBase):
         self._week_profile = week_profile
         self._schedules_ops = schedules_ops
         self._schedule: Schedule | None = None
+        # Changed on the daemon, and reading it again failed: shown as it was,
+        # but never the base of a write.
+        self._schedule_outdated = False
         self._schedule_enabled: dict[str, bool] | None = (
             dict(week_profile.schedule_enabled) if week_profile.schedule_enabled else None
         )
@@ -331,6 +334,7 @@ class WeekProfileDp(_ScheduleEntityBase):
     def update_from(self, *, schedule: Schedule) -> None:
         """Recompute the entry count from a fetched channel schedule."""
         self._schedule = schedule
+        self._schedule_outdated = False
         self._value = self._count_entries(schedule=schedule)
         self._modified = datetime.now(tz=UTC)
 
@@ -352,7 +356,7 @@ class WeekProfileDp(_ScheduleEntityBase):
 
     async def _reload_schedule(self, *, force_load: bool = False) -> Schedule:
         """Fetch (or return the cached) channel schedule, refreshing the entry count."""
-        if force_load or self._schedule is None:
+        if force_load or self._schedule is None or self._schedule_outdated:
             schedule = await self._schedules_ops.get_channel_schedule(
                 address=self._device.address, channel=self._channel_no
             )
@@ -399,6 +403,10 @@ class WeekProfileDp(_ScheduleEntityBase):
                 address=self._device.address, channel=self._channel_no, key=key, enabled=enabled
             )
             self.set_channel_enabled(channel_key=key, enabled=enabled)
+
+    def mark_schedule_outdated(self) -> None:
+        """Have the next use of the schedule read it from the daemon first."""
+        self._schedule_outdated = True
 
     async def reload_schedule(self) -> None:
         """Reload the schedule from the daemon and refresh the entry count."""

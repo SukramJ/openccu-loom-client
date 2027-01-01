@@ -41,7 +41,7 @@ class DataPointsOperations(_OperationsBase):
         body: dict[str, Any] = {"value": value}
         if priority is not None:
             body["priority"] = priority
-        with ccu_write():
+        with ccu_write(once=not retry):
             await self._transport.request(
                 method="PUT",
                 path=f"/devices/{path_segment(address)}/channels/{path_segment(channel)}/data-points/{path_segment(parameter)}/value",
@@ -152,7 +152,7 @@ class DataPointsOperations(_OperationsBase):
         every other paramset is repeated.
         """
         repeat = paramset_key.upper() != "VALUES" if retry is None else retry
-        with ccu_write():
+        with ccu_write(once=not repeat):
             await self._transport.request(
                 method="PUT",
                 path=f"/devices/{path_segment(address)}/paramsets/{path_segment(paramset_key)}",

@@ -2264,6 +2264,54 @@ class TestCreateBackupAndDownload:
         central._system_information = SimpleNamespace(hostname="../x", serial=None, version="1/2")
         assert central._archive_filename(entry=None).startswith("_x-1_2-")
 
+    @staticmethod
+    def _backup(mock_daemon: MockDaemon, *, size: int = 11) -> None:
+        mock_daemon.post(f"{_BASE}/backups", payload={"id": "bk-5"}, status=202)
+        mock_daemon.get(
+            f"{_BASE}/backups",
+            payload=[
+                {"id": "bk-old", "central": "home", "bytes": 11, "created_at": "2026-08-16T00:00:00Z"},
+                {"id": "bk-5", "central": "home", "bytes": size, "created_at": "2026-08-17T00:00:00Z"},
+            ],
+        )
+        mock_daemon.get(f"{_BASE}/backups/bk-5/download", body=b"SBK-ARCHIVE", content_type="application/octet-stream")
+
+    @staticmethod
+    def _deleted(mock_daemon: MockDaemon) -> list[str]:
+        return [r.path for r in mock_daemon.requests if r.method == "DELETE"]
+
+    async def test_the_daemon_keeps_no_copy_of_a_downloaded_backup(self, connected) -> None:
+        """Every backup of Home Assistant left its archive there; nothing ever removed one."""
+        central, mock_daemon = connected
+        self._backup(mock_daemon)
+        mock_daemon.delete(f"{_BASE}/backups/bk-5", status=204)
+        assert await central.create_backup_and_download() is not None
+        assert self._deleted(mock_daemon) == [f"{_BASE}/backups/bk-5"]
+
+    async def test_a_failed_delete_does_not_cost_the_backup(self, connected) -> None:
+        central, mock_daemon = connected
+        self._backup(mock_daemon)
+        mock_daemon.delete(f"{_BASE}/backups/bk-5", status=500, payload={"status": 500})
+        result = await central.create_backup_and_download()
+        assert result is not None
+        assert result.content == b"SBK-ARCHIVE"
+
+    async def test_an_incomplete_download_is_no_backup_and_stays_on_the_daemon(self, connected) -> None:
+        central, mock_daemon = connected
+        self._backup(mock_daemon, size=12)
+        assert await central.create_backup_and_download() is None
+        assert self._deleted(mock_daemon) == []
+
+    async def test_the_wait_is_bounded_by_time(self, connected, monkeypatch) -> None:
+        """A daemon that answers no poll held the backup of Home Assistant for an hour."""
+        central, mock_daemon = connected
+        assert adapter_module._CREATE_BACKUP_LIMIT_S > 360, "the daemon gives a run six minutes"
+        monkeypatch.setattr(adapter_module, "_CREATE_BACKUP_LIMIT_S", 0.05)
+        mock_daemon.post(f"{_BASE}/backups", payload={"id": "bk-6"}, status=202)
+        monkeypatch.setattr(central._client.backup, "list_backups", asyncio.Event().wait)
+        async with asyncio.timeout(2):
+            assert await central.create_backup_and_download() is None
+
     async def test_returns_none_when_the_trigger_yields_no_id(self, connected) -> None:
         central, mock_daemon = connected
         mock_daemon.post(f"{_BASE}/backups", payload={}, status=202)
@@ -2294,6 +2342,22 @@ class TestDeleteDeviceCallShape:
 
         deletes = [r for r in mock_daemon.requests if r.method == "DELETE"]
         assert [r.path for r in deletes] == [f"{_BASE}/devices/ABC0000001"]
+
+    async def test_a_device_the_daemon_does_not_know_is_gone(self, connected) -> None:
+        """The first answer was lost, and the repeated request meets a device that is deleted."""
+        central, mock_daemon = connected
+        mock_daemon.delete(
+            f"{_BASE}/devices/ABC0000001",
+            status=404,
+            payload={
+                "type": "https://openccu-loom.dev/errors/not_found",
+                "title": "Device not found",
+                "status": 404,
+                "code": "not_found",
+            },
+            content_type="application/problem+json",
+        )
+        await central.device_coordinator.delete_device(interface_id="HmIP-RF", device_address="ABC0000001")
 
     async def test_delete_device_propagates_a_403(self, connected) -> None:
         central, mock_daemon = connected

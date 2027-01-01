@@ -34,12 +34,12 @@ The package writes no file.
 
 ## Supported upgrades
 
-| From                                                             | To    | Way back                 | Where it is promised                                                                                        |
-| ---------------------------------------------------------------- | ----- | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| client 2026.7.1, shipped with homematicip_local 2.8.0, and newer | today | backup of Home Assistant | documentation of homematicip_local; here: not stated                                                        |
-| daemon newer than the wire types                                 | -     | -                        | a changed version number never refuses; missing capabilities do (`transport/http.py`)                       |
-| daemon older than the wire types                                 | -     | -                        | as above; decided on 2027-01-01: no oldest version, a missing optional capability only removes its function |
-| daemon replaced while the client is connected                    | -     | -                        | contract read again at a reconnect (`recheck_contract`)                                                     |
+| From                                                             | To    | Way back                 | Where it is promised                                                                                                                                                                                                                |
+| ---------------------------------------------------------------- | ----- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| client 2026.7.1, shipped with homematicip_local 2.8.0, and newer | today | backup of Home Assistant | documentation of homematicip_local; here: not stated                                                                                                                                                                                |
+| daemon newer than the wire types                                 | -     | -                        | a changed version number never refuses; missing capabilities do (`transport/http.py`)                                                                                                                                               |
+| daemon older than the wire types                                 | -     | -                        | as above; decided on 2027-01-01: no oldest version, a missing optional capability only removes its function. Measured: daemons before 0.68.0 (api 7.23.0) send devices these wire types cannot read and are refused as incompatible |
+| daemon replaced while the client is connected                    | -     | -                        | contract read again at a reconnect (`recheck_contract`)                                                                                                                                                                             |
 
 ## Dependencies
 
@@ -78,30 +78,36 @@ The package writes no file.
 
 ## Checks that already run
 
-| Check                                                   | Covers                                                                    | Does not cover                            |
-| ------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------- |
-| `tests/unit/test_ws_transport.py`                       | reconnect, cursor, epoch, overflow, missing ping, bad frames              | repeated cycles over a long time          |
-| `tests/unit/test_client_resync.py`                      | lost events, failed walk, deletion meanwhile, flood of devices, `close()` | the compat layer on top                   |
-| `tests/unit/test_compat_outage.py`                      | 5 minute rule, rejected credential                                        | a real connection                         |
-| `tests/unit/test_resilience_outage.py`                  | return of the daemon, CCU lost behind it, credential refused for a while  | a real daemon that is restarted           |
-| `tests/unit/test_resilience_update.py`                  | another daemon after a reconnect, answers this version cannot read        | every released daemon version             |
-| `tests/unit/test_resilience_long_run.py`                | model rebuilds, devices paired at runtime, start that fails, stop         | months of running                         |
-| `tests/unit/test_contract_parity.py`, `tests/fixtures/` | unique ids equal those of the daemon                                      | ids of an earlier release of this package |
-| `tests/e2e/` (`e2e.yaml`)                               | a real daemon: handshake, events, devices, hub                            | killing and restarting the daemon         |
+| Check                                                                                            | Covers                                                                    | Does not cover                            |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ----------------------------------------- |
+| `tests/unit/test_ws_transport.py`                                                                | reconnect, cursor, epoch, overflow, missing ping, bad frames              | repeated cycles over a long time          |
+| `tests/unit/test_client_resync.py`                                                               | lost events, failed walk, deletion meanwhile, flood of devices, `close()` | the compat layer on top                   |
+| `tests/unit/test_compat_outage.py`                                                               | 5 minute rule, rejected credential                                        | a real connection                         |
+| `tests/unit/test_resilience_outage.py`                                                           | return of the daemon, CCU lost behind it, credential refused for a while  | a real daemon that is restarted           |
+| `tests/unit/test_resilience_update.py`                                                           | another daemon after a reconnect, answers this version cannot read        | every released daemon version             |
+| `tests/unit/test_resilience_long_run.py`                                                         | model rebuilds, devices paired at runtime, start that fails, stop         | months of running                         |
+| `tests/unit/test_contract_parity.py`, `tests/fixtures/`                                          | unique ids equal those of the daemon                                      | ids of an earlier release of this package |
+| `tests/unit/test_write_once.py`, `test_compat_held_devices.py`, `test_compat_central_adapter.py` | lost and late answers, confirmation that fails, backup                    | a CCU that is slow for real               |
+| `tests/e2e/` (`e2e.yaml`)                                                                        | a real daemon: handshake, events, devices, hub                            | killing and restarting the daemon         |
 
 ## Accepted by decision
 
-| Limit                                                          | Where it is recorded                     |
-| -------------------------------------------------------------- | ---------------------------------------- |
-| Values stay up to 5 minutes after the connection broke         | this page, `notes/reconnect-recovery.md` |
-| A readiness wait that runs out is no error, the resync follows | `notes/reconnect-recovery.md`            |
-| No reconnect loop for REST                                     | `notes/reconnect-recovery.md`            |
+| Limit                                                                                                                 | Where it is recorded                          |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Values stay up to 5 minutes after the connection broke                                                                | this page, `notes/reconnect-recovery.md`      |
+| A readiness wait that runs out is no error, the resync follows                                                        | `notes/reconnect-recovery.md`                 |
+| No reconnect loop for REST                                                                                            | `notes/reconnect-recovery.md`                 |
+| A command made of two requests (blind position and tilt, on-time and on, duration) names no half that was carried out | this page; the states shown follow the device |
+| A repeatable write (a plain value, not an ACTION) is repeated after a 502, so the CCU can see it up to three times    | this page                                     |
+| A pairing attempt ends with one poll that fails; the person starts a new one                                          | this page                                     |
+| A daemon replaced by an incompatible one while connected is logged, not raised                                        | this page                                     |
+| The mode of a garage door ends 2 minutes after the command when the door reports no end position                      | `compat/aiohomematic/model/combined.py`       |
 
 ## Slices
 
-| #   | Slice (event, process)                                                      | Files                                                                                                          | Catalogue topics | Last audit |
-| --- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------- | ---------- |
-| 1   | Update of the client or of the daemon; identities stay                      | `canonical.py`, `compat/aiohomematic/model/` (ids), `transport/http.py` (contract), `wire/`, `events/types.py` | A, I             | -          |
-| 2   | Outage and return of the daemon, of its CCU, of the credential              | `transport/ws.py`, `client.py`, `bridge.py`, `compat/aiohomematic/central/`                                    | E, I, M          | -          |
-| 3   | Start that fails halfway, stop, reload; months of running                   | `client.py`, `central/adapter.py`, `held_devices.py`, `events/bus.py`, `store.py`                              | D, F, G, H, M    | -          |
-| 4   | Commands and long calls during an outage (write, backup, firmware, pairing) | `transport/http.py`, `operations/`, `compat/aiohomematic/model/custom/`, `pairing.py`, `boxpairing.py`         | C, E, M          | -          |
+| #   | Slice (event, process)                                                      | Files                                                                                                          | Catalogue topics | Last audit          |
+| --- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------- |
+| 1   | Update of the client or of the daemon; identities stay                      | `canonical.py`, `compat/aiohomematic/model/` (ids), `transport/http.py` (contract), `wire/`, `events/types.py` | A, I             | 2027-01-01, 28964a2 |
+| 2   | Outage and return of the daemon, of its CCU, of the credential              | `transport/ws.py`, `client.py`, `bridge.py`, `compat/aiohomematic/central/`                                    | E, I, M          | 2027-01-01, dd4685b |
+| 3   | Start that fails halfway, stop, reload; months of running                   | `client.py`, `central/adapter.py`, `held_devices.py`, `events/bus.py`, `store.py`                              | D, F, G, H, M    | 2027-01-01, ba4e5b1 |
+| 4   | Commands and long calls during an outage (write, backup, firmware, pairing) | `transport/http.py`, `operations/`, `compat/aiohomematic/model/custom/`, `pairing.py`, `boxpairing.py`         | C, E, M          | 2027-01-01, @S4@    |

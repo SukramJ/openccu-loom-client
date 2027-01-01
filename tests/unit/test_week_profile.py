@@ -283,6 +283,22 @@ class TestClimateScheduleData:
         assert dp.current_schedule_profile is ScheduleProfile.P6
         assert dp.current_profile_schedule is None
 
+    async def test_an_edit_never_writes_a_schedule_known_to_be_outdated(self) -> None:
+        """The whole schedule is written, so an old copy would undo a change made on the CCU."""
+        store, device = _store_with_device()
+        ops = _FakeSchedulesOps(schedule=_climate_schedule())
+        dp = _climate_dp(store, device, ops=ops)
+        await dp.reload_schedule()
+        newer = _climate_schedule().model_copy(update={"active_profile": "P2"})
+        ops._schedule = newer
+        dp.mark_schedule_outdated()
+        await dp.set_schedule_weekday(
+            profile=ScheduleProfile.P1,
+            weekday=WeekdayStr.WEDNESDAY,
+            weekday_data={"base_temperature": 18.0, "periods": []},
+        )
+        assert ops.puts[0].active_profile == "P2"
+
     async def test_set_schedule_weekday_round_trips_to_wire(self) -> None:
         store, device = _store_with_device()
         ops = _FakeSchedulesOps(schedule=_climate_schedule())
