@@ -338,7 +338,9 @@ class LoomFeatureUnavailableError(LoomUnsupportedError):
 
 
 class LoomRateLimitedError(LoomHttpError):
-    """Daemon refused due to throttling — retry after ``retry_after_seconds``."""
+    """Daemon refused due to throttling — retry after ``retry_after_seconds``, when it named a time."""
+
+    retry_after_seconds: float | None = None
 
 
 class LoomServiceUnreadyError(LoomHttpError):

@@ -11,6 +11,19 @@ Update of the daemon, and a daemon that was not ready at the start:
   be read (before 0.68.0) is reported as incompatible.
 - Alarm panels disappear when the daemon returns without its alarm subsystem.
 
+Running for a long time:
+
+- A device that is paired or released while Home Assistant runs gets its
+  entities at once, including climate, cover and schedule entities.
+- After the cache was cleared, or a CCU was restarted inside the daemon, the
+  entities of its devices follow again instead of keeping their last state.
+- One device the daemon cannot answer for no longer prevents the start; its
+  custom entities are asked for again every five minutes.
+- A rate limit of the daemon is waited out instead of failing the start.
+- Large installations start faster and no longer hold up Home Assistant.
+- Unloading the entry always closes the connection, also after an error in the
+  background.
+
 # Version 2026.12.21 (2026-12-31)
 
 Behaviour that changes for users of Home Assistant:

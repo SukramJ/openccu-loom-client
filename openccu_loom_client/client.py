@@ -157,6 +157,9 @@ _READINESS_POLL_SECONDS: Final = 3.0
 # case they do not, and it only paces the work, never drops it.
 _MAX_CONCURRENT_RECONCILES: Final = 4
 
+# How many devices of a snapshot are put into the store before other tasks run.
+_DEVICES_PER_SLICE: Final = 50
+
 # Reconciles that may wait for one of those slots. Beyond it, one walk of the
 # whole model costs less than reading that many devices one by one, so the walk
 # is scheduled instead.
@@ -169,6 +172,10 @@ _SOURCE_CACHE_RESTORE: Final = "CACHE"
 
 
 RebootstrapHook = Callable[[], Awaitable[None]]
+
+#: Called with the address of a device read at runtime — see
+#: :meth:`LoomClient.set_new_device_hook`.
+NewDeviceHook = Callable[[str], Awaitable[None]]
 """Async callback invoked after a store re-bootstrap has refilled the store.
 
 Lets a layer built on top of the store repeat its own bootstrap half — see
@@ -287,6 +294,7 @@ class LoomClient:
         self._reconcile_slots: asyncio.Semaphore | None = None
         self._connected = False
         self._rebootstrap_hook: RebootstrapHook | None = None
+        self._new_device_hook: NewDeviceHook | None = None
         # Loop time the last replay-lost re-bootstrap finished, for the
         # cooldown that keeps a replay_lost / overflow burst from re-walking
         # the snapshot back-to-back (see _REBOOTSTRAP_COOLDOWN_SECONDS).
@@ -670,7 +678,11 @@ class LoomClient:
         dp_map = _channel_dp_map(device_channels=snapshot.device_channels) if fetch_data_points else {}
         channel_map = _channel_map(device_channels=snapshot.device_channels)
 
-        for device_summary in snapshot.devices:
+        for position, device_summary in enumerate(snapshot.devices, start=1):
+            if position % _DEVICES_PER_SLICE == 0:
+                # Filling the store takes seconds for a large CCU; let the
+                # other tasks of the loop run in between.
+                await asyncio.sleep(0)
             if (channels := channel_map.get(device_summary.address)) is not None:
                 self._attach_device_from_snapshot(
                     summary=device_summary,
@@ -692,9 +704,7 @@ class LoomClient:
         await self._bus.publish(
             event=new_data_points_created_event(
                 devices=list(self._store.devices),
-                data_points=[
-                    dp for device in self._store.devices for channel in device.channels for dp in channel.data_points
-                ],
+                data_points=list(self._store.data_points),
                 central=central_name,
             )
         )
@@ -747,7 +757,7 @@ class LoomClient:
         """
         try:
             sensors = await self.alarm.list_triggered_motion()
-        except BaseLoomException as err:
+        except Exception as err:  # noqa: BLE001 — also an answer that does not validate
             _LOGGER.debug("triggered-motion refresh failed (counts keep their previous value): %s", err)
             return
         self._store.apply_triggered_motion(sensors=sensors)
@@ -1002,7 +1012,9 @@ class LoomClient:
           pairing, ``REFRESH`` a factory-reset re-pair, ``MANUAL`` an operator
           accept) and are worth a round trip. Daemon ≥ 0.65.3 documents the
           vocabulary; an older one sends no ``source`` at all, in which case
-          nothing is skipped and behaviour is unchanged.
+          nothing is skipped and behaviour is unchanged. A device this client
+          saw leave is read whatever the source: the daemon rebuilds its model,
+          and no snapshot walk of a consumer follows from that.
         - a device the store already holds complete is skipped. Nothing in the
           payload adds to what a finished graph already has.
 
@@ -1013,7 +1025,9 @@ class LoomClient:
         """
         if self._closing or not self._store.accepts_central(central=event.payload.central):
             return
-        if _is_cache_restore(source=event.payload.source):
+        if _is_cache_restore(source=event.payload.source) and not self._store.is_retired(
+            address=event.payload.device_address
+        ):
             _LOGGER.debug(
                 "device.created for %s carries source=CACHE — boot restore, not a new device; skipping reconcile",
                 event.payload.device_address,
@@ -1140,6 +1154,11 @@ class LoomClient:
                 central=self._store.central_id or None,
             )
         )
+        if (hook := self._new_device_hook) is not None:
+            try:
+                await hook(address)
+            except Exception:
+                _LOGGER.exception("the layer above could not take over device %s", address)
 
     @property
     def connected(self) -> bool:
@@ -1318,6 +1337,17 @@ class LoomClient:
         raises, the walk counts as failed and both are repeated.
         """
         self._rebootstrap_hook = hook
+
+    def set_new_device_hook(self, hook: NewDeviceHook | None, /) -> None:
+        """
+        Install a callback invoked after a single device was read at runtime.
+
+        The counterpart of :meth:`set_rebootstrap_hook` for a device that was
+        paired, released or came back: a layer that built anything on top of the
+        store builds its half for that address. One hook, replacing any previous
+        one; pass ``None`` to clear. An error it raises is logged.
+        """
+        self._new_device_hook = hook
 
     async def _run_deferred_rebootstrap(self, delay: float, /) -> None:
         """Sleep out the rest of the cooldown, then run the re-bootstrap."""

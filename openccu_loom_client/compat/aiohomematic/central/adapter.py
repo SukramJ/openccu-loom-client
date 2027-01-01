@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-import contextlib
 import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -133,10 +132,15 @@ from openccu_loom_client.events import (
 )
 from openccu_loom_client.exceptions import (
     BaseLoomException,
+    LoomAuthError,
     LoomForbiddenError,
     LoomHttpError,
     LoomIncompatibleVersionError,
     LoomNotFoundError,
+    LoomRateLimitedError,
+    LoomServiceUnreadyError,
+    LoomUnusableAnswerError,
+    LoomUpstreamUnavailableError,
 )
 from openccu_loom_client.model import Program, Sysvar
 from openccu_loom_client.operations._base import first_error
@@ -144,7 +148,7 @@ from openccu_loom_client.wire.enums import CentralState, DataPointCategory
 from openccu_loom_client.wire.rest import BackupEntry, CCUReport, CCUReportVariant, FeatureCatalog, SystemCCUEntry
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
     from openccu_data.diagnosis import DiagnosisObject
 
@@ -282,10 +286,29 @@ def _category_for_type(*, data_point_type: Any) -> DataPointCategory | None:
 _NON_CREATABLE_USAGES: Final = frozenset({"no_create", "ignored", "event"})
 
 
+def _belongs_to(*, data_point: Any, address: str | None) -> bool:
+    """Return whether ``data_point`` is one of the device ``address``; every one is without an address."""
+    if address is None:
+        return True
+    if (own := getattr(data_point, "device_address", None)) is not None:
+        return bool(own == address)
+    return getattr(getattr(data_point, "device", None), "address", None) == address
+
+
 def _is_creatable(*, dp: Any) -> bool:
     """Return whether the DP's usage verdict allows an HA entity."""
     usage = getattr(getattr(dp, "summary", None), "usage", None)
     return usage not in _NON_CREATABLE_USAGES
+
+
+# Refusals that say nothing about the one device that was asked for.
+_DAEMON_WIDE_ERRORS: Final = (
+    LoomAuthError,
+    LoomForbiddenError,
+    LoomRateLimitedError,
+    LoomServiceUnreadyError,
+    LoomUpstreamUnavailableError,
+)
 
 
 class _ExtraDataPoints:
@@ -302,10 +325,12 @@ class _ExtraDataPoints:
     reference between the adapter (writer) and the query facade (reader).
     """
 
-    __slots__ = ("_by_uid",)
+    __slots__ = ("_by_uid", "_resting")
 
     def __init__(self) -> None:
         self._by_uid: dict[str, tuple[str, Any]] = {}
+        # Those of removed devices that may return; see LoomStore.is_retired.
+        self._resting: dict[str, tuple[str, Any]] = {}
 
     def __iter__(self) -> Iterator[Any]:
         return iter(self.values())
@@ -318,18 +343,25 @@ class _ExtraDataPoints:
         return tuple(dp for _, dp in self._by_uid.values())
 
     def get(self, *, unique_id: str) -> Any:
-        """Return the data point keyed ``unique_id``, or ``None``."""
+        """Return the data point keyed ``unique_id``, or ``None``; one of a returned device is in use again."""
+        if (entry := self._resting.pop(unique_id, None)) is not None:
+            self._by_uid.setdefault(unique_id, entry)
         entry = self._by_uid.get(unique_id)
         return entry[1] if entry is not None else None
 
     def put(self, *, address: str, data_point: Any) -> None:
         """Hold ``data_point`` under its ``unique_id`` for the device ``address``."""
+        self._resting.pop(data_point.unique_id, None)
         self._by_uid[data_point.unique_id] = (address, data_point)
 
-    def retain(self, *, addresses: set[str]) -> None:
-        """Drop the data points of every device not in ``addresses``."""
+    def retain(self, *, addresses: set[str], may_return: Callable[[str], bool]) -> None:
+        """Take the data points of every device not in ``addresses`` out of use; keep those that may return."""
         for uid in [uid for uid, (address, _) in self._by_uid.items() if address not in addresses]:
-            del self._by_uid[uid]
+            entry = self._by_uid.pop(uid)
+            if may_return(entry[0]):
+                self._resting[uid] = entry
+        for uid in [uid for uid, (address, _) in self._resting.items() if not may_return(address)]:
+            del self._resting[uid]
 
 
 @dataclass(slots=True)
@@ -1368,6 +1400,15 @@ class LoomCentralAdapter:
         # Unique ids of the sysvars and programs of the last announcement, to
         # find those the CCU deleted while the stream was down.
         self._announced_hub_ids: frozenset[str] = frozenset()
+        # False until the start has announced the model; a device read before
+        # that waits in the set and is built right after.
+        self._model_announced = False
+        self._devices_before_announcement: set[str] = set()
+        # Devices of whose custom or calculated data points a read failed.
+        self._incomplete_devices: set[str] = set()
+        # One build of this layer at a time: the re-bootstrap's and that of a
+        # single device would otherwise both make a data point of one key.
+        self._build_lock: Final = asyncio.Lock()
         self._system_information = make_system_information()
         # Whether a system-information read has completed. Until it has, the
         # value above is a placeholder, and replacing it is a population, not
@@ -1666,6 +1707,7 @@ class LoomCentralAdapter:
             # resync when the CCU finally arrives). Without it the store gains
             # devices that never become entities.
             self._client.set_rebootstrap_hook(self._on_store_rebootstrapped)
+            self._client.set_new_device_hook(self._on_store_device_read)
             await self._client.start_events()
             # Fan the daemon's typed value events into the uniform
             # DataPointStateChangedEvent the HA entities subscribe to.
@@ -1723,6 +1765,9 @@ class LoomCentralAdapter:
             # them too. Published on the real aiohomematic bus as the real
             # DataPointsCreatedEvent HA subscribes to.
             await self._emit_data_points_created()
+            self._model_announced = True
+            while self._devices_before_announcement:
+                await self._on_store_device_read(self._devices_before_announcement.pop())
             # Devices the daemon holds back unbuilt: announce them now, and
             # again whenever the inbox changes. The device events only drop an
             # address from the announced set — a created or removed device is
@@ -1798,6 +1843,11 @@ class LoomCentralAdapter:
         if self._state in (CentralState.Stopped, CentralState.Failed):
             return
         _LOGGER.info("central %s: store re-bootstrapped — rebuilding the compat model", self._name)
+        async with self._build_lock:
+            await self._rebuild_model()
+
+    async def _rebuild_model(self) -> None:
+        """Body of :meth:`_on_store_rebootstrapped`, run under the build lock."""
         # The lost replay may have held an interface's connection change.
         self._client.store.clear_forced_availability()
         # The daemon may be another build now, or have reached its CCU only
@@ -1817,6 +1867,30 @@ class LoomCentralAdapter:
         # diagnosis change may have been lost with it.
         await self._held_devices.sync()
         await self._diagnoses.sync()
+
+    async def _on_store_device_read(self, address: str, /) -> None:
+        """
+        Build this layer for one device the client read at runtime, and announce it.
+
+        A device paired, released or returned while Home Assistant runs: the
+        client has put it into the store, and without this half it would stay
+        without entities until the next start.
+        """
+        if self._state in (CentralState.Stopped, CentralState.Failed) and self._model_announced:
+            return
+        if not self._model_announced:
+            self._devices_before_announcement.add(address)
+            return
+        async with self._build_lock:
+            device = self._client.store.get_device(address=address)
+            if device is None:
+                return
+            await self._bootstrap_custom_data_points(devices=[device])
+            await self._bootstrap_schedules(devices=[device])
+            await self._bootstrap_combined_data_points(devices=[device])
+            await self._detectors.refresh()
+            await self._emit_data_points_created(address=address)
+            await self._refresh_registered_data_points(address=address)
 
     async def _on_inbox_changed(self, event: LoomHubInboxChangedEvent, /) -> None:
         """Re-read the inbox and announce newly held devices (the push carries only a count)."""
@@ -2093,6 +2167,11 @@ class LoomCentralAdapter:
                     await self._emit_data_points_created()
             except Exception:
                 _LOGGER.debug("hub singleton reconcile failed", exc_info=True)
+            for address in sorted(self._incomplete_devices):
+                try:
+                    await self._on_store_device_read(address)
+                except Exception:
+                    _LOGGER.debug("device %s is still not read completely", address, exc_info=True)
             # Follows a detector paired, or classified by the operator, since.
             await self._detectors.refresh()
 
@@ -2121,11 +2200,11 @@ class LoomCentralAdapter:
             *self._client.store.alarm_panels,
         )
 
-    async def _refresh_registered_data_points(self) -> None:
-        """Have the entities HA already holds re-read their data point."""
+    async def _refresh_registered_data_points(self, *, address: str | None = None) -> None:
+        """Have the entities HA already holds re-read their data point, all or those of one device."""
         now = datetime.now(tz=UTC)
         for data_point in self._stateful_data_points():
-            if getattr(data_point, "is_registered", False):
+            if getattr(data_point, "is_registered", False) and _belongs_to(data_point=data_point, address=address):
                 await self._ha_bus.publish(
                     event=AioDataPointStateChangedEvent(timestamp=now, unique_id=data_point.unique_id, new_value=None)
                 )
@@ -2143,12 +2222,19 @@ class LoomCentralAdapter:
         panels = {panel.unique_id for panel in self._client.store.alarm_panels}
         gone_panels = self._announced_alarm_panel_ids - panels
         self._announced_alarm_panel_ids -= gone_panels
-        for unique_id in sorted((self._announced_hub_ids - self._hub_ids()) | gone_panels):
+        gone_hub_ids = self._announced_hub_ids - self._hub_ids()
+        self._announced_hub_ids -= gone_hub_ids
+        for unique_id in sorted(gone_hub_ids | gone_panels):
             await self._ha_bus.publish(event=AioDeviceRemovedEvent(timestamp=datetime.now(tz=UTC), unique_id=unique_id))
 
-    async def _emit_data_points_created(self) -> None:
-        """Publish a real ``DataPointsCreatedEvent`` grouped by aiohomematic category."""
-        self._announced_hub_ids = self._hub_ids()
+    async def _emit_data_points_created(self, *, address: str | None = None) -> None:
+        """
+        Publish a real ``DataPointsCreatedEvent`` grouped by aiohomematic category.
+
+        With ``address`` only for the data points of that device.
+        """
+        if address is None:
+            self._announced_hub_ids |= self._hub_ids()
         grouped: dict[AioDataPointCategory, list[Any]] = {}
         event_groups = self.query_facade.get_event_groups(registered=False)
         # Identity map so only panels that actually survive the category gate
@@ -2157,7 +2243,7 @@ class LoomCentralAdapter:
         alarm_panel_uid_by_id = {id(panel): panel.unique_id for panel in self._client.store.alarm_panels}
         for dp in (*self._stateful_data_points(), *event_groups):
             loom_category = getattr(dp, "category", None)
-            if loom_category is None:
+            if loom_category is None or not _belongs_to(data_point=dp, address=address):
                 continue
             if not _is_creatable(dp=dp):
                 continue
@@ -2189,6 +2275,12 @@ class LoomCentralAdapter:
                 )
             )
 
+    def _is_orphaned(self, *, address: str, held: Any) -> bool:
+        """Return whether the device object ``held`` is neither in the store nor kept for its return."""
+        store = self._client.store
+        device = store.get_device(address=address)
+        return not store.is_retired(address=address) if device is None else device is not held
+
     def _update_data_points_of_store(self) -> list[DpUpdate]:
         """
         Return the firmware-update data point of every updatable device, cached.
@@ -2202,7 +2294,9 @@ class LoomCentralAdapter:
         """
         store = self._client.store
         devices = {device.address: device for device in store.devices}
-        for address in [a for a, dp in self._update_data_points.items() if devices.get(a) is not dp.device]:
+        for address in [
+            a for a, dp in self._update_data_points.items() if self._is_orphaned(address=a, held=dp.device)
+        ]:
             del self._update_data_points[address]
         out: list[DpUpdate] = []
         for address, device in devices.items():
@@ -2225,7 +2319,9 @@ class LoomCentralAdapter:
         """
         store = self._client.store
         devices = {device.address: device for device in store.devices}
-        for address in [a for a, dp in self._last_seen_data_points.items() if devices.get(a) is not dp.device]:
+        for address in [
+            a for a, dp in self._last_seen_data_points.items() if self._is_orphaned(address=a, held=dp.device)
+        ]:
             del self._last_seen_data_points[address]
         out: list[LoomDpLastSeen] = []
         for address, device in devices.items():
@@ -2238,7 +2334,11 @@ class LoomCentralAdapter:
 
     def _retain_extra_data_points(self) -> None:
         """Drop the adapter-built data points of devices that left the store."""
-        self._extra_data_points.retain(addresses={device.address for device in self._client.store.devices})
+        store = self._client.store
+        self._extra_data_points.retain(
+            addresses={device.address for device in store.devices},
+            may_return=lambda address: store.is_retired(address=address),
+        )
 
     async def _bootstrap_hub_catalogue(self) -> None:
         """
@@ -2257,38 +2357,67 @@ class LoomCentralAdapter:
             return
         self._client.store.attach_hub_catalogue(sysvars=sysvars, programs=programs)
 
-    async def _bootstrap_custom_data_points(self) -> None:
+    async def _bootstrap_custom_data_points(self, *, devices: Iterable[Device] | None = None) -> None:
         """
         Fetch each device's Custom DPs into the store (categorised).
 
         The core bootstrap covers devices/channels/generic data points;
         custom DPs are an HA-backend concern, so the adapter pulls them
         here. State arrives later via ``custom_data_point.state_changed``.
-        """
-        for device in list(self._client.store.devices):
-            cdps = await self._client.custom_data_points.list_for_device(address=device.address)
-            if cdps:
-                self._client.store.attach_custom_data_points(device_address=device.address, cdps=cdps)
-            for channel in device.channels:
-                calculated = await self._client.devices.list_calculated_data_points(
-                    address=device.address, channel=channel.number
-                )
-                # The combined data points replace these calculated
-                # records — but take over their locale-aware labels.
-                for calc in calculated:
-                    if calc.name in _SUPPRESSED_CALCULATED_NAMES and calc.translated_name:
-                        self._suppressed_calc_labels[(device.address, channel.number, calc.name)] = str(
-                            calc.translated_name
-                        )
-                calculated = [calc for calc in calculated if calc.name not in _SUPPRESSED_CALCULATED_NAMES]
-                if calculated:
-                    self._client.store.attach_channel_calculated_data_points(
-                        device_address=device.address,
-                        channel_number=channel.number,
-                        calculated=calculated,
-                    )
 
-    async def _bootstrap_schedules(self) -> None:
+        An answer that concerns one device only leaves that device without
+        them, and the reconcile loop asks for it again. When the daemon cannot
+        answer at all, or refuses every one of several devices, the walk fails.
+        """
+        devices = list(self._client.store.devices if devices is None else devices)
+        failed: list[str] = []
+        for device in devices:
+            try:
+                await self._read_custom_data_points(device=device)
+            except (LoomHttpError, LoomUnusableAnswerError, ValidationError) as err:
+                if isinstance(err, _DAEMON_WIDE_ERRORS):
+                    raise
+                failed.append(device.address)
+                _LOGGER.debug("custom data points of %s could not be read", device.address, exc_info=True)
+                if len(failed) == len(devices) > 1:
+                    raise
+            else:
+                self._incomplete_devices.discard(device.address)
+        if news := [address for address in failed if address not in self._incomplete_devices]:
+            self._incomplete_devices.update(news)
+            _LOGGER.warning(
+                "central %s: %d device(s) lack their custom entities, the daemon's answer was not usable; "
+                "they are asked for again: %s",
+                self._name,
+                len(news),
+                ", ".join(news[:10]),
+            )
+
+    async def _read_custom_data_points(self, *, device: Device) -> None:
+        """Read one device's custom and calculated data points into the store."""
+        cdps = await self._client.custom_data_points.list_for_device(address=device.address)
+        if cdps:
+            self._client.store.attach_custom_data_points(device_address=device.address, cdps=cdps)
+        for channel in device.channels:
+            calculated = await self._client.devices.list_calculated_data_points(
+                address=device.address, channel=channel.number
+            )
+            # The combined data points replace these calculated
+            # records — but take over their locale-aware labels.
+            for calc in calculated:
+                if calc.name in _SUPPRESSED_CALCULATED_NAMES and calc.translated_name:
+                    self._suppressed_calc_labels[(device.address, channel.number, calc.name)] = str(
+                        calc.translated_name
+                    )
+            calculated = [calc for calc in calculated if calc.name not in _SUPPRESSED_CALCULATED_NAMES]
+            if calculated:
+                self._client.store.attach_channel_calculated_data_points(
+                    device_address=device.address,
+                    channel_number=channel.number,
+                    calculated=calculated,
+                )
+
+    async def _bootstrap_schedules(self, *, devices: Iterable[Device] | None = None) -> None:
         """
         Build the week-profile and schedule-switch data points.
 
@@ -2319,7 +2448,7 @@ class LoomCentralAdapter:
         """
         store = self._client.store
         self._retain_extra_data_points()
-        for device in list(store.devices):
+        for device in list(store.devices if devices is None else devices):
             cdps = store.custom_data_points_of(address=device.address)
             if not cdps:
                 continue
@@ -2419,7 +2548,7 @@ class LoomCentralAdapter:
                 ),
             )
 
-    async def _bootstrap_combined_data_points(self) -> None:
+    async def _bootstrap_combined_data_points(self, *, devices: Iterable[Device] | None = None) -> None:
         """
         Build the duration number of siren channels and the mode select of garages.
 
@@ -2434,7 +2563,7 @@ class LoomCentralAdapter:
         """
         store = self._client.store
         self._retain_extra_data_points()
-        for device in list(store.devices):
+        for device in list(store.devices if devices is None else devices):
             for cdp in store.custom_data_points_of(address=device.address):
                 if isinstance(cdp, CustomDpGarage):
                     self._attach_garage_door_mode(garage=cdp)
@@ -2479,21 +2608,18 @@ class LoomCentralAdapter:
 
     async def stop(self) -> None:
         """Cancel the reconcile loop + refresh bridge, close the client, and stop."""
-        if self._hub_reconcile_task is not None:
-            self._hub_reconcile_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._hub_reconcile_task
-            self._hub_reconcile_task = None
-        if self._triggered_motion_task is not None:
-            self._triggered_motion_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._triggered_motion_task
-            self._triggered_motion_task = None
-        if self._features_refresh_task is not None:
-            self._features_refresh_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._features_refresh_task
-            self._features_refresh_task = None
+        tasks = [
+            task
+            for task in (self._hub_reconcile_task, self._triggered_motion_task, self._features_refresh_task)
+            if task is not None
+        ]
+        self._hub_reconcile_task = self._triggered_motion_task = self._features_refresh_task = None
+        for task in tasks:
+            task.cancel()
+        # What one of them died of must not keep the rest from being closed.
+        for result in await asyncio.gather(*tasks, return_exceptions=True):
+            if isinstance(result, Exception):
+                _LOGGER.warning("central %s: a background task had failed: %s", self._name, result)
         if self._refresh_group is not None:
             self._refresh_group.cancel()
             self._refresh_group = None
@@ -2505,6 +2631,7 @@ class LoomCentralAdapter:
             self._outage_task.cancel()
             self._outage_task = None
         self._client.set_rebootstrap_hook(None)
+        self._client.set_new_device_hook(None)
         await self._held_devices.aclose()
         await self._client.close()
         self._state = CentralState.Stopped

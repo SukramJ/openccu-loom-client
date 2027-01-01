@@ -481,6 +481,7 @@ class WsTransport:
         only a single ``queue.get()`` task is spawned per envelope (not two).
         """
         waiter = asyncio.create_task(self._stopped.wait())
+        getter: asyncio.Task[WsEnvelope] | None = None
         try:
             while not self._stopped.is_set():
                 getter = asyncio.create_task(self._envelope_queue.get())
@@ -489,9 +490,6 @@ class WsTransport:
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if waiter in done:
-                    getter.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await getter
                     return
                 # One envelope just left the queue — keep the byte tally in
                 # lock-step with the count (FIFO-aligned with the producer).
@@ -509,9 +507,11 @@ class WsTransport:
                     )
                 yield getter.result()
         finally:
-            waiter.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await waiter
+            # Also when the consumer is cancelled while it waits for an event.
+            pending = [task for task in (getter, waiter) if task is not None and not task.done()]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # ---- internals: connect / read / reconnect ----
 

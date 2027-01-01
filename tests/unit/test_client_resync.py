@@ -75,6 +75,8 @@ class _Daemon:
         self.fail_snapshots = 0
         self.refuse_zones: set[str] = set()
         self.refuse_stream = False
+        self.refuse_cdps: dict[str, int] = {}
+        self.cdps_refusal: Callable[[], web.Response] = lambda: self._problem(500, "internal", "broken device")
         self.requests: Counter[str] = Counter()
         self.on_snapshot: Callable[[], None] = lambda: None
         self.sockets: list[web.WebSocketResponse] = []
@@ -122,13 +124,19 @@ class _Daemon:
             address = path.split("/")[2]
             if address not in self.devices:
                 return self._problem(404, "not_found", "no such device")
+            if path.endswith(("/cdps", "/calc-dps")):
+                if self.refuse_cdps.get(address):
+                    self.refuse_cdps[address] -= 1
+                    return self.cdps_refusal()
+                return web.json_response([])
             if path.endswith("/data-points"):
                 return web.json_response(_DATA_POINTS)
             return web.json_response({**self.devices[address], "channels": _DEVICE_DETAIL["channels"]})
         answers: dict[str, Any] = {
-            "/info": {**_INFO, "capabilities": [*_INFO["capabilities"], "alarm.v1"]},  # type: ignore[misc]
+            "/info": {**_INFO, "capabilities": [*_INFO["capabilities"], "errors.problem_details.v1", "alarm.v1"]},  # type: ignore[misc]
             "/system/ccu": [{**_LITE_ENTRY, "readiness": {**_READY, "ready": self.ready}}],
             "/alarm/state": [],
+            "/interfaces": _SNAPSHOT["interfaces"],
         }
         if path in answers:
             return web.json_response(answers[path])

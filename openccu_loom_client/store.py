@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from functools import cached_property
 import logging
 from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
@@ -148,6 +149,17 @@ class _CalculatedAvailabilityAware(Protocol):
         """Record the daemon's verdict on the derived value."""
 
 
+@dataclass(slots=True)
+class _RetiredDevice:
+    """The objects of a device that was removed; each is taken out again when the device returns."""
+
+    device: Device | None = None
+    channels: dict[int, Channel] = field(default_factory=dict)
+    data_points: dict[tuple[str, int, str], DataPoint] = field(default_factory=dict)
+    calculated: dict[tuple[str, int, str], DataPoint] = field(default_factory=dict)
+    custom_data_points: dict[str, CustomDataPoint] = field(default_factory=dict)
+
+
 class LoomStore:
     """Process-local mirror of one daemon's CCU model."""
 
@@ -205,6 +217,13 @@ class LoomStore:
         self._devices: dict[str, Device] = {}
         self._channels: dict[tuple[str, int], Channel] = {}
         self._data_points: dict[tuple[str, int, str], DataPoint] = {}
+        # Secondary indexes of the two maps above: the channels of a device and
+        # the data points of a channel. Written only by the _put_* / _pop_*
+        # helpers, so every reader of one device costs what that device holds.
+        self._channels_by_device: dict[str, dict[int, Channel]] = {}
+        self._data_points_by_channel: dict[tuple[str, int], dict[str, DataPoint]] = {}
+        # What removed devices consisted of, by address (see _RetiredDevice).
+        self._retired: dict[str, _RetiredDevice] = {}
         # Calculated DPs live in ``_data_points`` alongside the generic ones
         # (so ``apply_value_changed`` routes to them uniformly), but they are
         # attached by a different path (the compat adapter's start-time
@@ -652,10 +671,7 @@ class LoomStore:
 
     def channels_of(self, *, address: str) -> list[Channel]:
         """All channels of one device, sorted by channel number."""
-        return sorted(
-            (c for k, c in self._channels.items() if k[0] == address),
-            key=lambda c: c.number,
-        )
+        return [channel for _, channel in sorted(self._channels_by_device.get(address, {}).items())]
 
     @property
     def data_points(self) -> Iterable[DataPoint]:
@@ -664,10 +680,76 @@ class LoomStore:
 
     def data_points_of(self, *, address: str, channel: int) -> list[DataPoint]:
         """All data-points of one (device, channel) pair, sorted by parameter."""
-        return sorted(
-            (dp for k, dp in self._data_points.items() if k[0] == address and k[1] == channel),
-            key=lambda dp: dp.parameter,
-        )
+        return [dp for _, dp in sorted(self._data_points_by_channel.get((address, channel), {}).items())]
+
+    def is_retired(self, *, address: str) -> bool:
+        """
+        Return whether the objects of a removed device are kept for its return.
+
+        Stays ``True`` after the address came back for as long as a part of it
+        has not been read again.
+        """
+        return address in self._retired
+
+    # ---- writing the channel and data point maps ----
+
+    def _put_channel(self, *, key: tuple[str, int], channel: Channel) -> None:
+        self._channels[key] = channel
+        self._channels_by_device.setdefault(key[0], {})[key[1]] = channel
+
+    def _pop_channel(self, *, key: tuple[str, int]) -> Channel | None:
+        channel = self._channels.pop(key, None)
+        if (siblings := self._channels_by_device.get(key[0])) is not None:
+            siblings.pop(key[1], None)
+            if not siblings:
+                del self._channels_by_device[key[0]]
+        return channel
+
+    def _put_data_point(self, *, key: tuple[str, int, str], data_point: DataPoint) -> None:
+        self._data_points[key] = data_point
+        self._data_points_by_channel.setdefault(key[:2], {})[key[2]] = data_point
+
+    def _pop_data_point(self, *, key: tuple[str, int, str]) -> DataPoint | None:
+        data_point = self._data_points.pop(key, None)
+        if (siblings := self._data_points_by_channel.get(key[:2])) is not None:
+            siblings.pop(key[2], None)
+            if not siblings:
+                del self._data_points_by_channel[key[:2]]
+        return data_point
+
+    # ---- devices that left and may return ----
+
+    def _retire(self, *, device: Device) -> None:
+        """Keep what a device consists of before it is dropped, forgetting the longest gone at the cap."""
+        address = device.address
+        # A part an earlier return did not bring back stays kept.
+        retired = self._retired.pop(address, None) or _RetiredDevice()
+        retired.device = device
+        for channel in self.channels_of(address=address):
+            retired.channels[channel.number] = channel
+            for data_point in self.data_points_of(address=address, channel=channel.number):
+                key = (address, channel.number, data_point.parameter)
+                kept = retired.calculated if key in self._calculated_dp_keys else retired.data_points
+                kept[key] = data_point
+        for cdp in self.custom_data_points_of(address=address):
+            retired.custom_data_points[cdp.name] = cdp
+        while len(self._retired) >= self._max_devices:
+            del self._retired[next(iter(self._retired))]
+        self._retired[address] = retired
+
+    def _returning(self, *, address: str) -> _RetiredDevice:
+        """Return what is kept of a device that left, or an empty record."""
+        return self._retired.get(address) or _RetiredDevice()
+
+    def _settle_return(self, *, address: str) -> None:
+        """Forget the record of a returned device once every part of it is in use again."""
+        retired = self._retired.get(address)
+        if (
+            retired is not None
+            and retired.device is None
+            and not (retired.channels or retired.data_points or retired.calculated or retired.custom_data_points)
+        ):
+            del self._retired[address]
 
     # ---- custom data points (CDPs) ----
 
@@ -1104,9 +1186,12 @@ class LoomStore:
         stale = [k for k in self._cdps if k[0] == device_address and k not in incoming]
         for k in stale:
             self._drop_cdp(key=k)
+        returning = self._returning(address=device_address).custom_data_points
         for summary in cdps:
             key = (device_address, summary.name)
             existing = self._cdps.get(key)
+            if existing is None and (existing := returning.pop(summary.name, None)) is not None:
+                self._register_cdp(key=key, cdp=existing)
             if existing is not None:
                 # Update in place — rebuilding would orphan the live twin HA
                 # holds. Re-seed the live state from the fresh snapshot too.
@@ -1232,9 +1317,8 @@ class LoomStore:
             new_numbers.add(channel_summary.number)
 
         # Garbage-collect channels (and their DPs) that vanished.
-        stale_keys = [k for k in self._channels if k[0] == detail.address and k[1] not in new_numbers]
-        for stale in stale_keys:
-            self._drop_channel(key=stale)
+        for number in set(self._channels_by_device.get(detail.address, ())) - new_numbers:
+            self._drop_channel(key=(detail.address, number))
         return before != self._firmware_signature(address=detail.address)
 
     def _firmware_signature(self, *, address: str) -> tuple[str | None, ...] | None:
@@ -1269,30 +1353,28 @@ class LoomStore:
         """
         if self._removed_during_walk(address=device_address):
             return
-        incoming = {(device_address, channel_number, dp.parameter) for dp in data_points}
-        stale = [
-            k
-            for k in self._data_points
-            if k[0] == device_address
-            and k[1] == channel_number
-            and k not in incoming
-            and k not in self._calculated_dp_keys
-        ]
-        for s in stale:
-            del self._data_points[s]
+        held = set(self._data_points_by_channel.get((device_address, channel_number), ()))
+        for parameter in held - {dp.parameter for dp in data_points}:
+            if (key := (device_address, channel_number, parameter)) not in self._calculated_dp_keys:
+                self._pop_data_point(key=key)
 
+        returning = self._returning(address=device_address).data_points
         for dp_summary in data_points:
             key = (device_address, channel_number, dp_summary.parameter)
             existing = self._data_points.get(key)
+            if existing is None and (existing := returning.pop(key, None)) is not None:
+                self._put_data_point(key=key, data_point=existing)
             if existing is None:
-                self._data_points[key] = self._build_data_point(
+                data_point = self._build_data_point(
                     summary=dp_summary,
                     device_address=device_address,
                     channel_number=channel_number,
                 )
+                self._put_data_point(key=key, data_point=data_point)
             else:
                 existing._replace_summary(summary=dp_summary)
             self._reapply_value(key=key)
+        self._settle_return(address=device_address)
 
     def _reapply_value(self, *, key: tuple[str, int, str]) -> None:
         """Put a value pushed during the running walk back on top of the summary's."""
@@ -1396,7 +1478,14 @@ class LoomStore:
             firmware=DeviceFirmware(),
             availability=DeviceAvailability(IsReachable=True),
         )
-        self._devices[payload.device_address] = Device(summary=stub, store=self)
+        returning = self._returning(address=payload.device_address)
+        device, returning.device = returning.device, None
+        if device is None:
+            device = Device(summary=stub, store=self)
+        else:
+            # What is known of it says more than the push; the read corrects it.
+            device._update_summary(summary=device.summary.model_copy(update={"available": True}))
+        self._devices[payload.device_address] = device
 
     def apply_device_availability_changed(self, *, payload: DeviceAvailabilityChangedPayload) -> None:
         """
@@ -1487,14 +1576,22 @@ class LoomStore:
         )
 
     def apply_device_removed(self, *, payload: DeviceRemovedPayload) -> None:
-        """Drop a device and everything that hung off it."""
+        """
+        Drop a device and everything that hung off it, but keep its objects for a return.
+
+        A removal need not be final: a daemon that reads a central's devices
+        afresh announces every one of them as removed first. Home Assistant
+        keeps its entities, and with them the objects they were built on, so a
+        device that comes back gets the same ones.
+        """
         addr = payload.device_address
         self._pushes_during_walk.pop((_PUSH_DEVICE_CREATED, addr), None)
         self._remember_push(key=(_PUSH_DEVICE_REMOVED, addr), payload=payload, known=addr in self._devices)
+        if (device := self._devices.get(addr)) is not None:
+            self._retire(device=device)
         self._devices.pop(addr, None)
-        stale_channels = [k for k in self._channels if k[0] == addr]
-        for k in stale_channels:
-            self._drop_channel(key=k)
+        for number in tuple(self._channels_by_device.get(addr, ())):
+            self._drop_channel(key=(addr, number))
         # CDPs are device-scoped, not channel-scoped — drop them too.
         stale_cdps = [cdp_key for cdp_key in self._cdps if cdp_key[0] == addr]
         for cdp_key in stale_cdps:
@@ -1752,7 +1849,12 @@ class LoomStore:
         if device is None:
             if not self._can_admit_device(address=summary.address):
                 return None
-            device = Device(summary=summary, store=self)
+            returning = self._returning(address=summary.address)
+            device, returning.device = returning.device, None
+            if device is None:
+                device = Device(summary=summary, store=self)
+            else:
+                device._update_summary(summary=summary)
             self._devices[summary.address] = device
         else:
             device._update_summary(summary=summary)
@@ -1802,21 +1904,22 @@ class LoomStore:
         """
         if self._calculated_factory is None or self._removed_during_walk(address=device_address):
             return
+        returning = self._returning(address=device_address).calculated
         for calc in calculated:
             key = (device_address, channel_number, calc.name)
-            existing = self._data_points.get(key) if key in self._calculated_dp_keys else None
+            existing = self._data_points.get(key) if key in self._calculated_dp_keys else returning.pop(key, None)
             replace = getattr(existing, "_replace_calculated_summary", None)
-            if replace is not None and replace(calc=calc):
-                self._reapply_value(key=key)
-                continue
-            self._data_points[key] = self._calculated_factory(
-                summary=calc,
-                device_address=device_address,
-                channel_number=channel_number,
-                store=self,
-            )
+            if existing is None or replace is None or not replace(calc=calc):
+                existing = self._calculated_factory(
+                    summary=calc,
+                    device_address=device_address,
+                    channel_number=channel_number,
+                    store=self,
+                )
+            self._put_data_point(key=key, data_point=existing)
             self._calculated_dp_keys.add(key)
             self._reapply_value(key=key)
+        self._settle_return(address=device_address)
 
     def set_calculated_data_point_factory(self, *, factory: Callable[..., DataPoint] | None) -> None:
         """Install the categorised calculated-DP factory (compat layer)."""
@@ -1991,17 +2094,18 @@ class LoomStore:
         device_address = summary.address.split(":", 1)[0]
         key = (device_address, summary.number)
         existing = self._channels.get(key)
+        if existing is None and (existing := self._returning(address=device_address).channels.pop(key[1], None)):
+            self._put_channel(key=key, channel=existing)
         if existing is None:
-            self._channels[key] = Channel(summary=summary, store=self)
+            self._put_channel(key=key, channel=Channel(summary=summary, store=self))
         else:
             # Update in place — rebuilding would orphan the live reference a
             # consumer already holds (freezing it after a re-bootstrap).
             existing._replace_summary(summary=summary)
 
     def _drop_channel(self, *, key: tuple[str, int]) -> None:
-        self._channels.pop(key, None)
+        self._pop_channel(key=key)
         # Drop any DPs hanging off this channel (generic and calculated).
-        stale_dps = [k for k in self._data_points if k[0] == key[0] and k[1] == key[1]]
-        for k in stale_dps:
-            del self._data_points[k]
-            self._calculated_dp_keys.discard(k)
+        for parameter in tuple(self._data_points_by_channel.get(key, ())):
+            self._pop_data_point(key=(*key, parameter))
+            self._calculated_dp_keys.discard((*key, parameter))
