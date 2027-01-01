@@ -27,7 +27,7 @@ from openccu_loom_client.compat.aiohomematic.central.events import (
 )
 import openccu_loom_client.compat.aiohomematic.central.held_devices as held_devices_module
 from openccu_loom_client.events import HubInboxChangedEvent
-from openccu_loom_client.exceptions import BaseLoomException
+from openccu_loom_client.exceptions import BaseLoomException, LoomTransportError
 from openccu_loom_client.operations.devices import DevicesOperations
 from openccu_loom_client.wire.rest import HubCountChangedPayload, WsEnvelopeKind as Kind
 from tests.helpers import MockDaemon
@@ -294,6 +294,84 @@ class TestAddNewDevicesManually:
             ]
         finally:
             await central._client.close()
+
+
+class TestFailedConfirmation:
+    """The consumer drops its question with the confirmation, so a device that stays held is announced again."""
+
+    @staticmethod
+    def _refuse(mock_daemon: MockDaemon, address: str) -> None:
+        mock_daemon.post(
+            f"{_BASE}/devices/{address}/accept",
+            status=502,
+            payload={
+                "type": "https://openccu-loom.dev/errors/upstream_unavailable",
+                "title": "Accept failed",
+                "status": 502,
+                "code": "upstream_unavailable",
+            },
+            content_type="application/problem+json",
+        )
+
+    async def test_every_device_still_held_is_announced_again(self, mock_daemon: MockDaemon, monkeypatch) -> None:
+        monkeypatch.setattr(held_devices_module, "HELD_RESYNC_DELAY_SECONDS", 0.05)
+        central, seen = await _started(
+            mock_daemon=mock_daemon, monkeypatch=monkeypatch, inboxes=[[_held("NEW1"), _held("NEW2")]]
+        )
+        self._refuse(mock_daemon, "NEW1")
+        try:
+            with pytest.raises(BaseLoomException):
+                await central.device_coordinator.add_new_devices_manually(
+                    interface_id="home-HmIP-RF", address_names={"NEW1": "Lampe", "NEW2": "Dose"}
+                )
+            assert await _wait_for(lambda: len(_delayed(seen)) == 2)
+            assert _delayed(seen)[1] == ("home-HmIP-RF", ("NEW1", "NEW2"))
+        finally:
+            await central.stop()
+
+    async def test_an_unreadable_inbox_counts_too(self, mock_daemon: MockDaemon, monkeypatch) -> None:
+        monkeypatch.setattr(held_devices_module, "HELD_RESYNC_DELAY_SECONDS", 0.05)
+        central, seen = await _started(mock_daemon=mock_daemon, monkeypatch=monkeypatch, inboxes=[[_held("NEW1")]])
+        listed = central._client.hub.list_inbox_devices
+
+        async def gone() -> Any:
+            raise LoomTransportError("gone")
+
+        try:
+            central._client.hub.list_inbox_devices = gone
+            with pytest.raises(LoomTransportError):
+                await central.device_coordinator.add_new_devices_manually(address_names={"NEW1": "Lampe"})
+            central._client.hub.list_inbox_devices = listed
+            assert await _wait_for(lambda: len(_delayed(seen)) == 2)
+        finally:
+            await central.stop()
+
+    @pytest.mark.parametrize("arrived", [True, False])
+    async def test_a_lost_answer_to_the_accept(self, mock_daemon: MockDaemon, monkeypatch, arrived: bool) -> None:
+        """An accept that took effect is followed by the release; nobody in Home Assistant could do it later."""
+        accepted = {**_held("NEW1"), "pending_creation": False, "awaiting_release": True}
+        central, _ = await _started(
+            mock_daemon=mock_daemon,
+            monkeypatch=monkeypatch,
+            inboxes=[[_held("NEW1")], [_held("NEW1")], [accepted if arrived else _held("NEW1")]],
+        )
+        mock_daemon.post(f"{_BASE}/devices/NEW1/release", status=204)
+
+        async def lost(**_kwargs: Any) -> None:
+            raise LoomTransportError("lost")
+
+        monkeypatch.setattr(central._client.devices, "accept_device", lost)
+        confirm = central.device_coordinator.add_new_devices_manually(address_names={"NEW1": "Lampe"})
+        try:
+            if arrived:
+                await confirm
+            else:
+                with pytest.raises(LoomTransportError):
+                    await confirm
+            assert [path for _, path, _ in _writes(mock_daemon)] == [f"{_BASE}/devices/NEW1/release"] * arrived
+            assert central._held_devices.resync_pending is not arrived
+        finally:
+            await central.stop()
 
 
 class TestNamelessConfirmation:

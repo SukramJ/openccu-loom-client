@@ -441,8 +441,15 @@ Two choices worth keeping visible, because both look like omissions:
   not wrong: REST is very likely still reachable and writes may well succeed.
   Flipping every entity to unavailable on a five-second reconnect would be worse
   than the staleness it reports. The exception is an outage of five minutes: then
-  locks, garage doors, alarm panels and smoke, water and gas detectors report not
-  available until the stream is back (`compat/…/model/outage.py`).
+  every entity reports not available, except the sensors of the connection
+  itself, until the store is current again (`LoomStore.daemon_lost`,
+  `LoomClient.wait_until_current`). A connection alone does not end the outage:
+  it counts once the replay is through or the model was read again.
+- **A daemon that lost its CCU is no outage.** The central stays Running, it is
+  about the daemon. The daemon announces each device as unavailable; the hub
+  entities follow `LoomStore.ccu_lost` at once. That is set by the push
+  `central.state_changed`, and by `GET /interfaces` at the start, after a
+  reconnect and every 300 s.
 - **`wait_until_ready()` giving up is not an error.** It returns False, the
   bootstrap runs anyway, and the daemon's resync push re-bootstraps when the CCU
   arrives — which now reaches the compat layer too (G4). The wait only avoids

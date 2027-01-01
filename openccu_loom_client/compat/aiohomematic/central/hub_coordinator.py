@@ -65,12 +65,12 @@ from openccu_loom_client.events import (
     SecurityNotificationEvent,
     SecurityStateChangedEvent,
 )
+from openccu_loom_client.exceptions import LoomNotFoundError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from openccu_loom_client.client import LoomClient
-    from openccu_loom_client.compat.aiohomematic.model.outage import OutageState
     from openccu_loom_client.events import SubscriptionGroup
     from openccu_loom_client.wire.rest import ProgramSummary, SysvarSummary
 
@@ -105,16 +105,16 @@ class _HubCoordinator:
         *,
         client: LoomClient,
         ha_bus: AioEventBus,
-        outage: OutageState | None = None,
     ) -> None:
         self._client = client
         self._ha_bus = ha_bus
-        # Handed to the security class sensors, see model/outage.py.
-        self._outage = outage
-        # Per-central hub singletons, built once on the first
-        # fetch_hub_singleton_data() (the interface list is needed for
-        # the connectivity / install-mode pairs).
+        # Per-central hub singletons, built on the first
+        # fetch_hub_singleton_data(); what could not be read then follows
+        # with a later one.
         self._singletons_built = False
+        self._new_singletons = False
+        self._addon_update_settled = False
+        self._security_absent = False
         self._alarm_messages_dp: AlarmMessagesSensor | None = None
         self._service_messages_dp: ServiceMessagesSensor | None = None
         self._inbox_dp: InboxSensor | None = None
@@ -346,10 +346,37 @@ class _HubCoordinator:
         return self._hub_singletons_unfiltered()
 
     async def _ensure_singletons(self) -> None:
-        """Build the hub singletons once (needs the daemon's interface list)."""
-        if self._singletons_built:
-            return
+        """
+        Build the hub singletons, and later those an earlier read could not.
+
+        A read that fails says nothing about what the daemon offers, so it is
+        repeated by every later call until it is answered.
+        """
         store = self._client.store
+        before = len(self._hub_singletons_unfiltered())
+        if not self._singletons_built:
+            self._build_fixed_singletons(store=store)
+        if not self._addon_update_settled:
+            await self._build_addon_update(store=store)
+        if self._security_severity_dp is None and not self._security_absent:
+            await self._build_security_singletons(store=store)
+        await self._build_interface_singletons(store=store)
+        if not self._entity_names:
+            await self._apply_entity_names()
+        elif len(self._hub_singletons_unfiltered()) != before:
+            for dp in self._hub_singletons_unfiltered():
+                dp.apply_entity_names(entries=self._entity_names)
+        if self._singletons_built and len(self._hub_singletons_unfiltered()) != before:
+            self._new_singletons = True
+        self._singletons_built = True
+
+    def take_new_singletons(self) -> bool:
+        """Return whether singletons were built after the first read, and forget it."""
+        new, self._new_singletons = self._new_singletons, False
+        return new
+
+    def _build_fixed_singletons(self, *, store: Any) -> None:
+        """Build the singletons every daemon has."""
         self._alarm_messages_dp = AlarmMessagesSensor(store=store)
         self._service_messages_dp = ServiceMessagesSensor(store=store)
         self._inbox_dp = InboxSensor(store=store)
@@ -358,31 +385,46 @@ class _HubCoordinator:
         # answering. The false state arrives over the WS shutdown broadcast.
         self._daemon_connection_dp = DaemonConnectionDp(store=store)
         self._daemon_connection_dp.update_value(value=True)
-        # The add-on self-updater is capability-gated daemon-side: only
-        # platforms with the firmware installer report supported=True, and
-        # daemons older than api 3.3.0 answer 404 — both mean "no entity".
-        try:
-            addon_status = await self._client.system.get_addon_update_status()
-        except Exception:
-            _LOGGER.debug("addon-update status unavailable while building hub singletons", exc_info=True)
-            addon_status = None
-        if addon_status is not None and addon_status.supported:
-            self._addon_update_dp = AddonUpdateDp(store=store, system_ops=self._client.system)
-            self._addon_update_dp.update_status(status=addon_status)
         self._metrics_dps = MetricsDpType(
             system_health=SystemHealthSensor(store=store),
             connection_latency=ConnectionLatencySensor(store=store),
             last_event_age=LastEventAgeSensor(store=store),
             daemon_latency=DaemonLatencySensor(store=store),
         )
-        await self._build_security_singletons(store=store)
+
+    async def _build_addon_update(self, *, store: Any) -> None:
+        """
+        Build the add-on update entity where the daemon can update itself.
+
+        Only platforms with the firmware installer report supported=True, and
+        daemons older than api 3.3.0 answer 404 — both mean "no entity".
+        """
+        try:
+            status = await self._client.system.get_addon_update_status()
+        except LoomNotFoundError:
+            self._addon_update_settled = True
+            return
+        except Exception:
+            _LOGGER.debug("addon-update status unavailable while building hub singletons", exc_info=True)
+            return
+        self._addon_update_settled = True
+        if status.supported:
+            self._addon_update_dp = AddonUpdateDp(store=store, system_ops=self._client.system)
+            self._addon_update_dp.update_status(status=status)
+
+    async def _build_interface_singletons(self, *, store: Any) -> None:
+        """
+        Build what belongs to an interface, for every interface not known yet.
+
+        A daemon that has not reached its CCU since its own start names none.
+        """
         try:
             interfaces = await self._client.system.list_interfaces()
         except Exception:
             _LOGGER.debug("interfaces unavailable while building hub singletons", exc_info=True)
-            interfaces = []
+            return
         for state in interfaces:
-            if not self._matches_central(central=state.central_id):
+            if state.id in self._connectivity_dps or not self._matches_central(central=state.central_id):
                 continue
             self._connectivity_dps[state.id] = ConnectivityDpType(
                 interface_id=state.id,
@@ -401,8 +443,6 @@ class _HubCoordinator:
                     sensor=sensor,
                 )
                 self._install_token_by_id[state.id] = state.interface
-        await self._apply_entity_names()
-        self._singletons_built = True
 
     async def _build_security_singletons(self, *, store: Any) -> None:
         """
@@ -416,10 +456,13 @@ class _HubCoordinator:
         The domain has no capability token — it runs with or without the
         alarm engine — so "not available" shows up as the daemon serving
         503 for a missing persistence tier, or 404 on a daemon older than
-        api 5.0.0. Either way the entities are simply not built.
+        api 5.0.0. Only the 404 is final; anything else is asked again.
         """
         try:
             snapshot = await self._client.security.get_snapshot()
+        except LoomNotFoundError:
+            self._security_absent = True
+            return
         except Exception:
             _LOGGER.debug("security snapshot unavailable while building hub singletons", exc_info=True)
             return
@@ -437,7 +480,6 @@ class _HubCoordinator:
         self._security_fault_report_dp.update_report(report=snapshot.last_fault)
         for state in snapshot.classes or ():
             dp = SecurityClassDp(store=store, security_class=str(state.class_))
-            dp._outage = self._outage
             dp.update_class(
                 active=bool(state.active),
                 severity=str(state.severity) if getattr(state, "severity", None) is not None else None,
@@ -635,7 +677,6 @@ class _HubCoordinator:
             # No Security & Safety domain on this daemon at all.
             return None
         dp = SecurityClassDp(store=self._client.store, security_class=security_class)
-        dp._outage = self._outage
         if self._entity_names:
             dp.apply_entity_names(entries=self._entity_names)
         self._security_class_dps[security_class] = dp

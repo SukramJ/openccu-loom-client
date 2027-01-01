@@ -50,6 +50,7 @@ from openccu_loom_client.exceptions import (
     BaseLoomException,
     LoomBoxGateError,
     LoomIncompatibleVersionError,
+    LoomRateLimitedError,
     LoomServiceUnreadyError,
     LoomTransportError,
     LoomUnusableAnswerError,
@@ -78,6 +79,9 @@ _RETRYABLE_EXCEPTIONS: Final = (
     LoomUpstreamUnavailableError,
     LoomTransportError,
 )
+
+# The shortest wait after a 429, also when the daemon names none.
+_MIN_RATE_LIMIT_WAIT: Final = 0.1
 
 # Backoff schedule (seconds) used on retryable failures: three attempts
 # total (initial + two retries) ride out the typical CCU reconnect window
@@ -116,6 +120,11 @@ DEVICE_CENTRAL_QUERY: Final = "central"
 # central binding (``internal/north/rest/router.go``, ``"/devices/refresh"``,
 # ``"/devices/firmware/refresh"``, ``"/devices/values:batch"``).
 _DEVICE_STATIC_SEGMENTS: Final = frozenset({"refresh", "firmware", "values:batch"})
+
+
+def _retry_after(*, header: str | None) -> float | None:
+    """Return the seconds a ``Retry-After`` names; its date form and anything unreadable are ``None``."""
+    return float(header) if header is not None and header.isascii() and header.isdigit() else None
 
 
 def is_device_addressed(*, path: str) -> bool:
@@ -515,6 +524,9 @@ class HttpTransport:
 
         ``total_timeout_seconds`` replaces the configured request timeout
         for a call the daemon answers only after slow work of its own.
+
+        A 429 on a repeatable call is waited out, for as long as the daemon
+        names and the time budget allows: it refused before doing anything.
         """
         if not self.is_connected:
             msg = "HttpTransport not connected — call connect() first"
@@ -542,14 +554,23 @@ class HttpTransport:
                 await asyncio.sleep(delay)
                 remaining = deadline - loop.time()
             try:
-                return await self._do_once(
-                    method=method,
-                    url=url,
-                    params=params,
-                    json_body=json_body,
-                    headers=merged_headers,
-                    client_timeout=aiohttp.ClientTimeout(total=remaining),
-                )
+                while True:
+                    try:
+                        return await self._do_once(
+                            method=method,
+                            url=url,
+                            params=params,
+                            json_body=json_body,
+                            headers=merged_headers,
+                            client_timeout=aiohttp.ClientTimeout(total=deadline - loop.time()),
+                        )
+                    except LoomRateLimitedError as exc:
+                        wait = _MIN_RATE_LIMIT_WAIT if exc.retry_after_seconds is None else exc.retry_after_seconds
+                        wait = max(wait, _MIN_RATE_LIMIT_WAIT)
+                        if not retry or wait >= deadline - loop.time():
+                            raise
+                        _LOGGER.debug("%s %s is rate limited, asking again in %.1fs", method, url, wait)
+                        await asyncio.sleep(wait)
             except LoomBoxGateError, LoomUnusableAnswerError:
                 # The gate refused the box token itself; that never clears on
                 # its own, so a backoff retry would only repeat the refusal.
@@ -977,13 +998,16 @@ class HttpTransport:
                 # Error path — try problem+json first.
                 payload = decode_json_or_none(raw=raw)
                 problem = parse_problem(payload=payload)
-                raise http_error_from_problem(
+                error = http_error_from_problem(
                     status=resp.status,
                     problem=problem,
                     raw_body=raw if problem is None else None,
                     method=method,
                     url=url,
                 )
+                if isinstance(error, LoomRateLimitedError):
+                    error.retry_after_seconds = _retry_after(header=resp.headers.get("Retry-After"))
+                raise error
         except aiohttp.ClientError as exc:
             msg = f"transport error talking to {url}: {exc}"
             raise LoomTransportError(msg) from exc

@@ -157,6 +157,9 @@ last values it received as though they were still live.
 """
 
 SubscribedHandler = Callable[[bool], Awaitable[None]]
+
+#: Called once the daemon has delivered everything since the cursor of a resumed subscribe.
+ReplayDoneHandler = Callable[[], Awaitable[None]]
 """Async callback invoked when the daemon acknowledged a connection's first subscribe.
 
 From here on every matching event reaches this client. The argument says
@@ -219,6 +222,11 @@ def _short(*, value: object) -> str:
     return f"{text[:_MAX_FRAME_LOG_CHARS]}… (+{len(text) - _MAX_FRAME_LOG_CHARS} chars)"
 
 
+# The first attempts of an outage are all warned about, later ones once per interval.
+_FAILURES_ALWAYS_WARNED: Final = 3
+_FAILURE_LOG_INTERVAL_SECONDS: Final = 600.0
+
+
 class _FrameLog:
     """Warns about unusable frames: a short line, and one per kind and minute."""
 
@@ -263,6 +271,7 @@ class WsTransport:
         on_connection_state: ConnectionStateHandler | None = None,
         on_heartbeat: HeartbeatHandler | None = None,
         on_subscribed: SubscribedHandler | None = None,
+        on_replay_done: ReplayDoneHandler | None = None,
         session: aiohttp.ClientSession | None = None,
         classify: bool = False,
         on_frame: RawFrameHandler | None = None,
@@ -318,6 +327,13 @@ class WsTransport:
         self._on_connection_state: Final = on_connection_state
         self._on_heartbeat: Final = on_heartbeat
         self._on_subscribed: Final = on_subscribed
+        self._on_replay_done: Final = on_replay_done
+        # When a failed connection attempt was last warned about, and how many
+        # followed it; both start afresh with a connection.
+        self._failure_warned_at: float | None = None
+        self._failures_left_out = 0
+        # Whether the refusal of the credential was reported already.
+        self._refusal_reported = False
         # Whether the acknowledgement of this connection's first subscribe is
         # still due, and whether that subscribe carried a cursor.
         self._ack_due = False
@@ -481,6 +497,7 @@ class WsTransport:
         only a single ``queue.get()`` task is spawned per envelope (not two).
         """
         waiter = asyncio.create_task(self._stopped.wait())
+        getter: asyncio.Task[WsEnvelope] | None = None
         try:
             while not self._stopped.is_set():
                 getter = asyncio.create_task(self._envelope_queue.get())
@@ -489,10 +506,8 @@ class WsTransport:
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if waiter in done:
-                    getter.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await getter
                     return
+                resync = False
                 # One envelope just left the queue — keep the byte tally in
                 # lock-step with the count (FIFO-aligned with the producer).
                 if self._envelope_sizes:
@@ -502,16 +517,23 @@ class WsTransport:
                 # warns and resyncs afresh. Report the episode's drop tally.
                 if self._overflowing and self._envelope_queue.qsize() <= _ENVELOPE_QUEUE_LOW_WATER:
                     self._overflowing = False
+                    resync = True
                     _LOGGER.warning(
                         "WS envelope queue drained below %d — overflow resolved; %d events dropped this episode",
                         _ENVELOPE_QUEUE_LOW_WATER,
                         self._dropped_count - self._overflow_start_dropped + 1,
                     )
+                if resync:
+                    # The snapshot asked for at the first drop is older than
+                    # what was dropped since.
+                    await self._trigger_resync(oldest_seq=-1)
                 yield getter.result()
         finally:
-            waiter.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await waiter
+            # Also when the consumer is cancelled while it waits for an event.
+            pending = [task for task in (getter, waiter) if task is not None and not task.done()]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # ---- internals: connect / read / reconnect ----
 
@@ -530,7 +552,8 @@ class WsTransport:
                 # the daemon's own 401/403 below. A box that is merely
                 # unreachable raises a transport error instead and stays on
                 # the retry path.
-                _LOGGER.error(
+                _LOGGER.log(
+                    self._refusal_level(),
                     "box gate at %s refused the box token; stopping the reconnect loop: %s",
                     self._config.host,
                     exc,
@@ -547,7 +570,8 @@ class WsTransport:
                     # reconnect loop forever. Surface it (optional callback)
                     # and end the stream so the consumer's events() unblocks
                     # instead of hanging on a socket that will never open.
-                    _LOGGER.error(
+                    _LOGGER.log(
+                        self._refusal_level(),
                         "WS handshake rejected by %s with status %d — credential not accepted; "
                         "stopping the reconnect loop",
                         self._config.host,
@@ -559,19 +583,9 @@ class WsTransport:
                             await self._on_auth_failed()
                     self._stopped.set()
                     return
-                _LOGGER.warning(
-                    "WS connection to %s failed (attempt %d): %s",
-                    self._config.host,
-                    attempt + 1,
-                    exc,
-                )
+                self._note_connection_failure(attempt=attempt, error=exc)
             except Exception as exc:  # noqa: BLE001 — keep the reconnect loop alive on any failure
-                _LOGGER.warning(
-                    "WS connection to %s failed (attempt %d): %s",
-                    self._config.host,
-                    attempt + 1,
-                    exc,
-                )
+                self._note_connection_failure(attempt=attempt, error=exc)
             else:
                 # Reset the backoff only after a connection that actually
                 # stayed up — a clean but immediate close (accept-then-drop)
@@ -586,6 +600,25 @@ class WsTransport:
             delay = self._backoff_delay(attempt=attempt)
             attempt += 1
             await asyncio.sleep(delay)
+
+    def _refusal_level(self) -> int:
+        """Return the log level of a refused credential: an error once, until a connection succeeds."""
+        level = logging.DEBUG if self._refusal_reported else logging.ERROR
+        self._refusal_reported = True
+        return level
+
+    def _note_connection_failure(self, *, attempt: int, error: Exception) -> None:
+        """Warn about a failed attempt: the first ones of an outage, then one line per interval."""
+        now = monotonic()
+        last = self._failure_warned_at
+        if attempt >= _FAILURES_ALWAYS_WARNED and last is not None and now - last < _FAILURE_LOG_INTERVAL_SECONDS:
+            self._failures_left_out += 1
+            _LOGGER.debug("WS connection to %s failed (attempt %d): %s", self._config.host, attempt + 1, error)
+            return
+        self._failure_warned_at = now
+        left_out, self._failures_left_out = self._failures_left_out, 0
+        more = f" ({left_out} more since the last such line)" if left_out else ""
+        _LOGGER.warning("WS connection to %s failed (attempt %d): %s%s", self._config.host, attempt + 1, error, more)
 
     @staticmethod
     def _backoff_delay(*, attempt: int) -> float:
@@ -657,6 +690,7 @@ class WsTransport:
             ) as ws,
         ):
             self._ws = ws
+            self._refusal_reported = False
             await self._send_initial_subscribe()
             if self._on_frame is not None:
                 if self._connected_before and self._last_seq is None:
@@ -831,6 +865,7 @@ class WsTransport:
             seq = frame.get("seq")
             self._adopt_epoch(frame=frame)
             _LOGGER.debug("replay_done at seq=%s", self._short_frame(seq))
+            await self._note_replay_done()
         elif op == "replay_lost":
             oldest = frame.get("oldest_seq")
             self._frame_log.warn(
@@ -894,6 +929,11 @@ class WsTransport:
         if self._on_subscribed is not None:
             with contextlib.suppress(Exception):
                 await self._on_subscribed(self._ack_resumed)
+
+    async def _note_replay_done(self) -> None:
+        if self._on_replay_done is not None:
+            with contextlib.suppress(Exception):
+                await self._on_replay_done()
 
     def _adopt_epoch(self, *, frame: dict[str, object]) -> None:
         """Take the frame's ``epoch`` as the cursor's lifetime; a frame without one changes nothing."""

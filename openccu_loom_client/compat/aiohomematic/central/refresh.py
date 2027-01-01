@@ -35,7 +35,7 @@ consuming the original typed events without an ``event_key`` filter.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -100,6 +100,7 @@ def install_refresh_bridge(
     ha_bus: AioEventBus,
     central_name: str,
     event_group_resolver: Callable[..., Any] | None = None,
+    layered_data_points: Callable[[str], Iterable[Any]] = lambda _address: (),
 ) -> None:
     """
     Bridge daemon wire events onto aiohomematic's own event bus.
@@ -112,11 +113,15 @@ def install_refresh_bridge(
     optimistic rollbacks, central-state transitions and device create/remove
     become their aiohomematic equivalents. All subscriptions are tracked on
     ``group`` so the caller tears them down with a single ``group.cancel()``.
+
+    ``layered_data_points`` names, by device address, the data points the
+    caller built on top of the store; their entities follow the availability
+    of the device too.
     """
     _wire_value_events(group=group, store=store, ha_bus=ha_bus)
     _wire_trigger_and_rollback(group=group, store=store, ha_bus=ha_bus, event_group_resolver=event_group_resolver)
     _wire_central_and_lifecycle(group=group, store=store, ha_bus=ha_bus, central_name=central_name)
-    _wire_availability(group=group, store=store, ha_bus=ha_bus)
+    _wire_availability(group=group, store=store, ha_bus=ha_bus, layered_data_points=layered_data_points)
     _wire_alarm_events(group=group, store=store, ha_bus=ha_bus)
     _wire_schedules(group=group, store=store, ha_bus=ha_bus)
     _wire_firmware(group=group, store=store, ha_bus=ha_bus)
@@ -198,26 +203,23 @@ def _wire_value_events(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
         """
         Resolve a sysvar push onto the key its entity is registered under.
 
-        Three sources, in descending authority. The payload's own
-        ``unique_id`` is what the daemon stamped and always wins — and since
-        0.69.0 it is the vid-keyed identity, because the sysvar push frame
-        was fixed to carry what the model publishes instead of the name slug
-        it had been stamping.
+        Three sources, in descending authority. The store holds the summary
+        the entity was built from, so its ``unique_id`` is the key the entity
+        listens on. Daemons between 0.68.0 and 0.69.0 need that: their summary
+        was already vid-keyed while the push frame still carried the slug.
 
-        The store is asked next, because it holds the summary the same daemon
-        served at bootstrap. That path now matters mainly for daemons between
-        0.68.0 and 0.69.0, where the summary was already vid-keyed but the
-        push frame still carried the slug.
+        The payload's own ``unique_id`` is asked next, for a variable the
+        store does not hold.
 
         Only if neither knows does this fall back to the pre-id name slug,
         and that is a considered guess rather than a leftover: a daemon old
         enough to omit ``unique_id`` from a push is older than the id
         keying, so the slug is the shape its entities actually carry.
         """
-        if unique_id:
-            return unique_id
         if (sysvar := store.get_sysvar(name=name)) is not None and (stored := sysvar.summary.unique_id):
             return stored
+        if unique_id:
+            return unique_id
         return legacy_sysvar_unique_id(serial_suffix=store.serial_suffix, name=name)
 
     async def on_sysvar(event: SysvarChangedEvent) -> None:
@@ -332,7 +334,13 @@ def _wire_trigger_and_rollback(
     group.subscribe(event_type=DataPointOptimisticRolledBackEvent, handler=on_rollback)
 
 
-def _wire_availability(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEventBus) -> None:
+def _wire_availability(
+    *,
+    group: SubscriptionGroup,
+    store: LoomStore,
+    ha_bus: AioEventBus,
+    layered_data_points: Callable[[str], Iterable[Any]],
+) -> None:
     """
     Fan a ``device.availability_changed`` push out to the device's entities.
 
@@ -341,7 +349,7 @@ def _wire_availability(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
     :class:`DataPointStateChangedEvent` — availability carries no per-DP
     value push, so nothing else reaches them. Mirror aiohomematic's
     ``publish_device_updated_event(notify_data_points=True)``: ping every
-    generic data point and every custom data point of the device, keyed
+    generic, custom and layered data point of the device, keyed
     by the daemon-supplied canonical ``unique_id`` each summary carries.
     (The store flip itself rides the wire→store bridge; this fan-out is
     ordering-independent because the pinged entities re-read the store.)
@@ -362,8 +370,8 @@ def _wire_availability(*, group: SubscriptionGroup, store: LoomStore, ha_bus: Ai
                 yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=dp.summary.unique_id, new_value=None)
         for cdp in store.custom_data_points_of(address=address):
             yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=cdp.summary.unique_id, new_value=None)
-            if isinstance(cdp, CustomDpGarage) and cdp.door_mode is not None:
-                yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=cdp.door_mode.unique_id, new_value=None)
+        for layered in layered_data_points(address):
+            yield DataPointStateChangedEvent(timestamp=timestamp, unique_id=layered.unique_id, new_value=None)
 
     def announcement(*, address: str, available: bool) -> DeviceLifecycleEvent:
         interface_id, _, name = _device_attrs(store=store, address=address)
@@ -482,6 +490,8 @@ def _wire_schedules(*, group: SubscriptionGroup, store: LoomStore, ha_bus: AioEv
         try:
             await wp_dp.reload_schedule()
         except Exception:
+            # The next edit writes the whole schedule; it must not write this one.
+            wp_dp.mark_schedule_outdated()
             _LOGGER.debug("schedule reload failed for %s:%s", p.device_address, p.channel, exc_info=True)
             return
         await ha_bus.publish(

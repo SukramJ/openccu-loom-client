@@ -144,14 +144,7 @@ class _GenericEntitySurface(_GenericProtocolSurface):
         return False
 
     @property
-    def _is_safety_relevant(self) -> bool:
-        # The daemon's classification of the data point as a smoke, water or gas detector.
-        return self._outage is not None and self.unique_id in self._outage.detector_unique_ids
-
-    @property
     def available(self) -> bool:
-        if self._is_cut_off:
-            return False
         device = self.device
         return device is not None and bool(device.available)
 

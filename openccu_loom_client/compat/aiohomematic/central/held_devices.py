@@ -29,7 +29,7 @@ announces it again once the consumer has had time to leave that window.
 from __future__ import annotations
 
 import asyncio
-import contextlib
+from collections.abc import Iterable
 from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Final
@@ -100,6 +100,9 @@ class HeldDeviceAnnouncer:
         # Pushes and the re-bootstrap hook can overlap; two concurrent syncs
         # reading the same inbox would both see an address as new.
         self._lock = asyncio.Lock()
+        # Every re-sync not finished yet; the one that is reading is no longer
+        # the scheduled one.
+        self._resync_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def announced(self) -> frozenset[str]:
@@ -133,20 +136,39 @@ class HeldDeviceAnnouncer:
         self._declined.add(address)
         self._schedule_resync()
 
+    def offer_again(self, *, addresses: Iterable[str]) -> None:
+        """Have the addresses announced again after the delay, those among them that were announced."""
+        for address in addresses:
+            if address in self._announced:
+                self.decline(address=address)
+
+    async def is_accepted(self, *, address: str) -> bool:
+        """Return whether the inbox lists an address as accepted and waiting for its release; ``False`` if unread."""
+        try:
+            entries = await self._client.hub.list_inbox_devices()
+        except Exception:
+            _LOGGER.debug("reading the inbox after a lost accept failed", exc_info=True)
+            return False
+        return any(
+            entry.address == address and entry.awaiting_release and self.matches_central(central=entry.central)
+            for entry in entries
+        )
+
     async def aclose(self) -> None:
         """Cancel a scheduled re-sync and wait for it to finish."""
         self._declined.clear()
-        if (task := self._resync_task) is None:
-            return
         self._resync_task = None
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        tasks = tuple(self._resync_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def _schedule_resync(self) -> None:
         if self.resync_pending:
             return
         self._resync_task = asyncio.create_task(self._resync_after_delay(), name="loom-held-devices-resync")
+        self._resync_tasks.add(self._resync_task)
+        self._resync_task.add_done_callback(self._resync_tasks.discard)
 
     def _cancel_resync(self) -> None:
         if (task := self._resync_task) is not None:

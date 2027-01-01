@@ -27,6 +27,7 @@ from openccu_loom_client.compat.aiohomematic.model.generic import DpButton, reso
 from openccu_loom_client.exceptions import (
     BaseLoomException,
     LoomSupersededError,
+    LoomTransportError,
     LoomUpstreamUnavailableError,
     LoomWriteOutcomeUnknownError,
 )
@@ -73,6 +74,8 @@ class _Daemon:
             assert request.transport is not None
             request.transport.close()
             return web.Response(status=202)
+        if self.mode == "hang":
+            await asyncio.sleep(1)
         if self.mode == "bad_gateway":
             return web.json_response(
                 {
@@ -258,3 +261,37 @@ async def test_two_presses_are_two_writes(daemon: _Daemon, transport: HttpTransp
     await _press(transport)
     await _press(transport)
     assert sum(daemon.executed.values()) == 2
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_an_answer_that_does_not_come_in_time(daemon: _Daemon, retry: bool) -> None:
+    """The daemon has the press and may act on it: "timed out" alone reads like an invitation to press again."""
+    config = LoomConfig(
+        host="127.0.0.1",
+        port=daemon.port,
+        tls=False,
+        auth=BearerAuth(token="testtoken1234"),
+        request_timeout_seconds=0.2,
+    )
+    http = HttpTransport(config=config, backoff_sequence=(0.0,))
+    await http.connect()
+    daemon.mode = "hang"
+    expected = LoomTransportError if retry else LoomWriteOutcomeUnknownError
+    try:
+        with pytest.raises(expected):
+            await DataPointsOperations(transport=http).set_value(
+                address=_ADDRESS, channel=1, parameter="PRESS_SHORT", value=True, retry=retry
+            )
+    finally:
+        await http.close()
+
+
+async def test_a_daemon_that_was_never_reached_did_nothing(transport: HttpTransport, daemon: _Daemon) -> None:
+    transport._config = transport._config.__class__(
+        host="127.0.0.1", port=1, tls=False, auth=BearerAuth(token="testtoken1234")
+    )
+    with pytest.raises(LoomTransportError):
+        await DataPointsOperations(transport=transport).set_value(
+            address=_ADDRESS, channel=1, parameter="PRESS_SHORT", value=True, retry=False
+        )
+    assert daemon.arrived == 0

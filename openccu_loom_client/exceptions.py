@@ -65,10 +65,11 @@ class BaseLoomException(BaseHomematicException):
 
 class LoomTransportError(BaseLoomException):
     """
-    Network-level failure before the daemon got to respond.
+    No answer of the daemon: the network failed, or the time ran out.
 
     Examples: connection refused, DNS failure, TLS handshake error,
-    timeout. The daemon never saw the request.
+    timeout. After a timeout or a lost connection the daemon may have
+    received the request and carried it out.
     """
 
 
@@ -170,9 +171,9 @@ class LoomPathSegmentError(BaseLoomException):
 
 class LoomWriteOutcomeUnknownError(BaseLoomException):
     """
-    The connection was lost while the daemon was executing a write that is sent only once.
+    The answer to a write that is sent only once did not arrive.
 
-    The daemon had taken the write and was still working on it, so whether
+    The daemon may have taken the write, or still be working on it, so whether
     the device acted is not known. The write is not repeated: for a button
     press a second one could act twice.
     """
@@ -338,7 +339,9 @@ class LoomFeatureUnavailableError(LoomUnsupportedError):
 
 
 class LoomRateLimitedError(LoomHttpError):
-    """Daemon refused due to throttling — retry after ``retry_after_seconds``."""
+    """Daemon refused due to throttling — retry after ``retry_after_seconds``, when it named a time."""
+
+    retry_after_seconds: float | None = None
 
 
 class LoomServiceUnreadyError(LoomHttpError):

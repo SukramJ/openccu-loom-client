@@ -25,7 +25,7 @@ import pytest
 from openccu_loom_client import BearerAuth, LoomClient, LoomConfig, client as client_module
 from openccu_loom_client.events import AlarmPanelChangedEvent, DeviceCreatedEvent, DeviceRemovedEvent
 from openccu_loom_client.events.types import event_from_envelope
-from openccu_loom_client.exceptions import BaseLoomException, LoomAlarmZonesError
+from openccu_loom_client.exceptions import BaseLoomException, LoomAlarmZonesError, LoomNotFoundError
 from openccu_loom_client.wire.rest import WsEnvelopeKind as Kind
 from openccu_loom_client.wire.ws import AlarmPanelChangedPayload, DeviceCreatedPayload, WsEnvelope
 from tests.unit.test_client_bootstrap import _DATA_POINTS, _DEVICE_DETAIL, _INFO, _SNAPSHOT
@@ -75,6 +75,11 @@ class _Daemon:
         self.fail_snapshots = 0
         self.refuse_zones: set[str] = set()
         self.refuse_stream = False
+        self.refuse_status = 503
+        self.resume_answer: dict[str, Any] | None = None
+        self.interfaces: list[dict[str, Any]] = list(_SNAPSHOT["interfaces"])  # type: ignore[call-overload]
+        self.refuse_cdps: dict[str, int] = {}
+        self.cdps_refusal: Callable[[], web.Response] = lambda: self._problem(500, "internal", "broken device")
         self.requests: Counter[str] = Counter()
         self.on_snapshot: Callable[[], None] = lambda: None
         self.sockets: list[web.WebSocketResponse] = []
@@ -122,13 +127,19 @@ class _Daemon:
             address = path.split("/")[2]
             if address not in self.devices:
                 return self._problem(404, "not_found", "no such device")
+            if path.endswith(("/cdps", "/calc-dps")):
+                if self.refuse_cdps.get(address):
+                    self.refuse_cdps[address] -= 1
+                    return self.cdps_refusal()
+                return web.json_response([])
             if path.endswith("/data-points"):
                 return web.json_response(_DATA_POINTS)
             return web.json_response({**self.devices[address], "channels": _DEVICE_DETAIL["channels"]})
         answers: dict[str, Any] = {
-            "/info": {**_INFO, "capabilities": [*_INFO["capabilities"], "alarm.v1"]},  # type: ignore[misc]
+            "/info": {**_INFO, "capabilities": [*_INFO["capabilities"], "errors.problem_details.v1", "alarm.v1"]},  # type: ignore[misc]
             "/system/ccu": [{**_LITE_ENTRY, "readiness": {**_READY, "ready": self.ready}}],
             "/alarm/state": [],
+            "/interfaces": self.interfaces,
         }
         if path in answers:
             return web.json_response(answers[path])
@@ -146,7 +157,7 @@ class _Daemon:
 
     async def stream(self, request: web.Request) -> web.StreamResponse:
         if self.refuse_stream:
-            return web.Response(status=503)
+            return web.Response(status=self.refuse_status)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         await ws.send_json({"op": "hello", "epoch": "e1"})
@@ -155,6 +166,8 @@ class _Daemon:
                 self.subscribes.append(frame)
                 self.sockets.append(ws)
                 await ws.send_json({"op": "subscribed", "topics": frame["topics"]})
+                if "since" in frame and self.resume_answer is not None:
+                    await ws.send_json(self.resume_answer)
         if ws in self.sockets:
             self.sockets.remove(ws)
         return ws
@@ -293,10 +306,7 @@ async def test_the_waits_between_the_walks_grow_and_end_with_close(
     waits: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def sleep(delay: float) -> None:
-        if delay < 5:
-            await real_sleep(delay)
-            return
+    async def wait(delay: float) -> None:
         waits.append(delay)
         await real_sleep(0 if len(waits) < 5 else 60)
 
@@ -304,7 +314,7 @@ async def test_the_waits_between_the_walks_grow_and_end_with_close(
         raise RuntimeError("down")
 
     monkeypatch.setattr(client_module, "_REBOOTSTRAP_RETRY_SECONDS", (5.0, 15.0, 300.0))
-    monkeypatch.setattr(client_module.asyncio, "sleep", sleep)
+    client._wait_to_retry = wait  # type: ignore[method-assign]
     client.bootstrap = failing_bootstrap  # type: ignore[method-assign]
     await client._on_replay_lost(1)
     task = client._rebootstrap_task
@@ -558,3 +568,17 @@ async def test_close_ends_everything(daemon: _Daemon, client: LoomClient) -> Non
     await asyncio.sleep(0.1)
     assert daemon.requests["/snapshot"] == count
     assert client._rebootstrap_task is None
+
+
+async def test_panels_leave_with_the_alarm_subsystem(daemon: _Daemon, client: LoomClient) -> None:
+    """A daemon that comes back without its alarm subsystem leaves no panel showing its last state."""
+    await client.subscribe_events()
+    await client.bootstrap()
+    assert _state(client) is not None
+
+    async def _no_surface() -> Any:
+        raise LoomNotFoundError(status=404, problem=None, raw_body="", method="GET", url="/alarm/panels")
+
+    client.alarm.list_panels = _no_surface  # type: ignore[method-assign]
+    await client.bootstrap()
+    assert not client.store.alarm_panels

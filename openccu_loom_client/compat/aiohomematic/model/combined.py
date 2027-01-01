@@ -19,6 +19,7 @@ select and commands the door through its cover, mirroring aiohomematic's
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -49,6 +50,10 @@ _OPERATION_BY_DOOR_MODE: Final[dict[str, str]] = {
 _DOOR_MODE_BY_OPERATION: Final[dict[str, str]] = {
     operation: mode for mode, operation in _OPERATION_BY_DOOR_MODE.items()
 }
+
+# How long a commanded mode stands without the door reporting an end position.
+# A door needs well under a minute; the drive reports no end of its travel here.
+_TRAVEL_LIMIT_SECONDS: Final = 120.0
 
 # DURATION_UNIT → seconds factor. The wire value is the raw ENUM index
 # (0 = seconds, 1 = minutes, 2 = hours); the option strings cover
@@ -217,6 +222,7 @@ class CombinedGarageDoorModeDp(DpSelect):
         self._garage = garage
         self._ha_bus = ha_bus
         self._commanded_mode: str | None = None
+        self._travel_timer: asyncio.TimerHandle | None = None
 
     def rebind(self, *, other: CombinedGarageDoorModeDp) -> None:
         """Take over the garage and the label of a newer build of the same door mode."""
@@ -238,7 +244,9 @@ class CombinedGarageDoorModeDp(DpSelect):
 
         A travelling door reports POSITION_UNKNOWN; showing the mode it is
         heading for keeps the select from dropping to unknown on every move.
-        The commanded mode ends with the travel, see :meth:`note_door_state`.
+        The commanded mode ends with the travel, see :meth:`note_door_state`,
+        and after :data:`_TRAVEL_LIMIT_SECONDS` in any case: a door an obstacle
+        or its wall button stopped half-way is in no known mode.
         """
         state = self._door_state()
         return state if state in _OPERATION_BY_DOOR_MODE else self._commanded_mode
@@ -247,11 +255,6 @@ class CombinedGarageDoorModeDp(DpSelect):
     def value(self, new_value: Any) -> None:
         """Ignore optimistic writes — the mode always derives from the door."""
         del new_value
-
-    @property
-    def _is_safety_relevant(self) -> bool:
-        """Return ``True``, as for the garage door itself."""
-        return True
 
     @property
     def available(self) -> bool:
@@ -272,9 +275,32 @@ class CombinedGarageDoorModeDp(DpSelect):
 
     async def note_operation(self, *, operation: str) -> None:
         """Keep the mode a garage operation leads to (none after a stop) and have the entity re-read it."""
-        if (mode := _DOOR_MODE_BY_OPERATION.get(operation)) == self._commanded_mode:
+        mode = _DOOR_MODE_BY_OPERATION.get(operation)
+        self.stop_waiting()
+        if mode is not None:
+            self._travel_timer = asyncio.get_running_loop().call_later(_TRAVEL_LIMIT_SECONDS, self._end_travel)
+        if mode == self._commanded_mode:
             return
         self._commanded_mode = mode
+        await self._publish_state()
+
+    def stop_waiting(self) -> None:
+        """Cancel the limit of a running travel."""
+        if self._travel_timer is not None:
+            self._travel_timer.cancel()
+            self._travel_timer = None
+
+    def _end_travel(self) -> None:
+        """Forget the commanded mode of a travel that took too long."""
+        self._travel_timer = None
+        self._commanded_mode = None
+        self._ha_bus.publish_sync(
+            event=DataPointStateChangedEvent(
+                timestamp=datetime.now(tz=UTC), unique_id=self.unique_id, new_value=self.value
+            )
+        )
+
+    async def _publish_state(self) -> None:
         await self._ha_bus.publish(
             event=DataPointStateChangedEvent(
                 timestamp=datetime.now(tz=UTC), unique_id=self.unique_id, new_value=self.value
@@ -290,6 +316,7 @@ class CombinedGarageDoorModeDp(DpSelect):
         says nothing about that.
         """
         if self._door_state() in _OPERATION_BY_DOOR_MODE:
+            self.stop_waiting()
             self._commanded_mode = None
 
     async def load_data_point_value(self, *, call_source: Any = None) -> None:

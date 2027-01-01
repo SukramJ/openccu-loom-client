@@ -8,21 +8,26 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http import HTTPStatus
+import logging
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 
-from pydantic import BaseModel
+import aiohttp
+from pydantic import BaseModel, ValidationError
 
 from openccu_loom_client.exceptions import (
     LoomConflictError,
     LoomPathSegmentError,
     LoomSupersededError,
+    LoomTransportError,
     LoomWriteOutcomeUnknownError,
 )
 
 if TYPE_CHECKING:
     from openccu_loom_client.transport.http import HttpTransport
+
+_LOGGER: Final = logging.getLogger(__name__)
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
@@ -60,6 +65,12 @@ def path_segment(value: str | int, /) -> str:
 _IN_FLIGHT_TITLE: Final = "Request already in flight"
 
 
+def first_error(*, err: ValidationError) -> str:
+    """Return where a payload first failed validation and why, without the value."""
+    details = err.errors(include_url=False, include_context=False, include_input=False)[0]
+    return f"{'.'.join(str(part) for part in details['loc'])}: {details['msg']}"[:200]
+
+
 def once_headers() -> dict[str, str]:
     """
     Return the headers of a write the daemon must execute at most once.
@@ -74,7 +85,7 @@ def once_headers() -> dict[str, str]:
 
 
 @contextmanager
-def ccu_write() -> Iterator[None]:
+def ccu_write(*, once: bool = False) -> Iterator[None]:
     """
     Raise the 409 of a write to the CCU as :class:`LoomSupersededError`.
 
@@ -86,10 +97,21 @@ def ccu_write() -> Iterator[None]:
     A write sent with :func:`once_headers` can meet itself: the daemon
     answers 409 when the connection was lost and the write arrived again while
     the first one was still running. That is
-    :class:`LoomWriteOutcomeUnknownError`.
+    :class:`LoomWriteOutcomeUnknownError`. So is, for a write sent ``once``,
+    an answer that did not come in time or a connection that ended before it.
     """
     try:
         yield
+    except LoomTransportError as err:
+        # A connection that never came about is no lost answer.
+        if (
+            not once
+            or not isinstance(err.__cause__, (TimeoutError, aiohttp.ServerDisconnectedError))
+            or isinstance(err.__cause__, aiohttp.ConnectionTimeoutError)
+        ):
+            raise
+        msg = f"the daemon did not answer the write; whether it took effect is not known ({err})"
+        raise LoomWriteOutcomeUnknownError(msg) from err
     except LoomConflictError as err:
         if err.status != HTTPStatus.CONFLICT:
             raise
@@ -120,6 +142,7 @@ class _OperationsBase:
         params: dict[str, Any] | None = None,
         json_body: Any | None = None,
         allow_retry: bool | None = None,
+        skip_unusable: bool = False,
     ) -> list[_ModelT]:
         """
         Run a request whose body is a JSON array and validate each item.
@@ -128,12 +151,24 @@ class _OperationsBase:
         for an empty collection then yields ``[]`` instead of crashing — the
         B7 fragility class) and the per-item ``model_validate`` the operation
         modules repeat ~20×.
+
+        ``skip_unusable`` leaves out an item that does not validate instead of
+        failing the whole list. Only for a caller that does not take a missing
+        item for a deleted one.
         """
         payload = await self._transport.request(
             method=method, path=path, params=params, json_body=json_body, allow_retry=allow_retry
         )
         items = payload if isinstance(payload, list) else []
-        return [model.model_validate(item) for item in items]
+        if not skip_unusable:
+            return [model.model_validate(item) for item in items]
+        usable: list[_ModelT] = []
+        for item in items:
+            try:
+                usable.append(model.model_validate(item))
+            except ValidationError as err:
+                _LOGGER.warning("%s: one %s left out, %s", path, model.__name__, first_error(err=err))
+        return usable
 
     @staticmethod
     def _to_json_body(model: BaseModel) -> Any:

@@ -27,6 +27,9 @@ from openccu_loom_client.wire.rest import (
 # read the files again. The daemon bounds that at five minutes plus one.
 _CHANGE_TIMEOUT_SECONDS: Final = 390.0
 
+# Fetching an offer first has five minutes of its own for eQ-3's server.
+_DOWNLOAD_TIMEOUT_SECONDS: Final = 690.0
+
 # A search waits for eQ-3's server, which the daemon gives 20 seconds.
 _SEARCH_TIMEOUT_SECONDS: Final = 45.0
 
@@ -115,6 +118,6 @@ class DeviceFirmwareOperations(_OperationsBase):
             path=_path(central=central, suffix="/downloads"),
             json_body={"name": name},
             allow_retry=False,
-            total_timeout_seconds=_CHANGE_TIMEOUT_SECONDS,
+            total_timeout_seconds=_DOWNLOAD_TIMEOUT_SECONDS,
         )
         return DeviceFirmwareFileChange.model_validate(payload)

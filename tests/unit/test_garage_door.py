@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,6 +14,7 @@ from aiohomematic.central.events import DataPointStateChangedEvent, EventBus as 
 import pytest
 
 from openccu_loom_client.compat.aiohomematic.central.refresh import install_refresh_bridge
+from openccu_loom_client.compat.aiohomematic.model import combined as combined_module
 from openccu_loom_client.compat.aiohomematic.model.combined import CombinedGarageDoorModeDp
 from openccu_loom_client.compat.aiohomematic.model.custom import CustomDpGarage
 from openccu_loom_client.events import DataPointValueChangedEvent, DeviceAvailabilityChangedEvent, EventBus
@@ -193,6 +195,34 @@ class TestGarageDoorMode:
             await bus.publish(event=_door_state_push(value=door_state))
             assert door_mode.value == expected
 
+    async def test_a_door_stopped_on_its_way_is_in_no_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An obstacle or the wall button stops it; it then reports POSITION_UNKNOWN for good."""
+        monkeypatch.setattr(combined_module, "_TRAVEL_LIMIT_SECONDS", 0.05)
+        store = _garage_store(door_state=3)
+        _record_operations(store, monkeypatch)
+        adapter, door_mode = await _door_mode(store)
+        seen: list[Any] = []
+        adapter.event_bus.create_subscription_group(name="entity").subscribe(
+            event_type=DataPointStateChangedEvent,
+            event_key=_UNIQUE_ID,
+            handler=lambda *, event: seen.append(event.new_value),
+        )
+        await door_mode.send_value(value="CLOSED")
+        assert door_mode.value == "CLOSED"
+        await asyncio.sleep(0.1)
+        await adapter._looper.block_till_done()
+        assert door_mode.value is None
+        assert seen == ["CLOSED", None]
+
+    async def test_a_stop_of_the_central_ends_the_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        store = _garage_store(door_state=3)
+        _record_operations(store, monkeypatch)
+        _adapter, door_mode = await _door_mode(store)
+        await door_mode.send_value(value="CLOSED")
+        assert door_mode._travel_timer is not None
+        door_mode.stop_waiting()
+        assert door_mode._travel_timer is None
+
     async def test_unknown_mode_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = _garage_store()
         calls = _record_operations(store, monkeypatch)
@@ -299,7 +329,15 @@ class TestGarageDoorModeRefresh:
         )
         bus = EventBus()
         install_refresh_bridge(
-            group=bus.create_subscription_group(name="t"), store=store, ha_bus=ha_bus, central_name="home"
+            group=bus.create_subscription_group(name="t"),
+            store=store,
+            ha_bus=ha_bus,
+            central_name="home",
+            layered_data_points=lambda address: [
+                cdp.door_mode
+                for cdp in store.custom_data_points_of(address=address)
+                if isinstance(cdp, CustomDpGarage) and cdp.door_mode is not None
+            ],
         )
         return bus, looper, seen
 

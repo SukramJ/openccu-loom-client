@@ -1,3 +1,64 @@
+# Version 2027.1.0 (unreleased)
+
+Update of the daemon, and a daemon that was not ready at the start:
+
+- Backup, system update and the kind of CCU follow the daemon also when the
+  entry in Home Assistant has another name than the CCU has in the daemon.
+- Sensors of the interfaces, install mode, security and the add-on update that
+  could not be read at the start appear later, without a reload.
+- One device or data point this version cannot read no longer prevents the
+  start; it is left out and named in the log. A daemon none of whose devices can
+  be read (before 0.68.0) is reported as incompatible.
+- Alarm panels disappear when the daemon returns without its alarm subsystem.
+
+Running for a long time:
+
+- A device that is paired or released while Home Assistant runs gets its
+  entities at once, including climate, cover and schedule entities.
+- After the cache was cleared, or a CCU was restarted inside the daemon, the
+  entities of its devices follow again instead of keeping their last state.
+- One device the daemon cannot answer for no longer prevents the start; its
+  custom entities are asked for again every five minutes.
+- A rate limit of the daemon is waited out instead of failing the start.
+- Large installations start faster and no longer hold up Home Assistant.
+- Unloading the entry always closes the connection, also after an error in the
+  background.
+
+Outage of the daemon or of the CCU:
+
+- **Without a connection to the daemon every entity becomes unavailable after
+  five minutes**, no longer only locks, garage doors, alarm panels and
+  detectors. The sensors that show the connection itself stay available.
+- The entities return once their states are current again, not already with the
+  connection. A daemon that restarts over and over no longer puts the five
+  minutes off.
+- **When the daemon runs but has lost its CCU, system variables, programs and
+  the other hub entities become unavailable at once**, as the devices do. Also
+  when the CCU went away while Home Assistant was not connected.
+- A refused credential is tried again every five minutes, so that a proxy that
+  refused while the daemon was starting no longer needs a reload.
+- After a failed resync the model is read again as soon as the daemon is back.
+- Events that were dropped because too many came at once are always made up for.
+- Diagnoses solved during an outage no longer stay open.
+- A long outage writes a line to the log every ten minutes instead of two per
+  minute.
+
+Commands and long calls:
+
+- **A backup taken from Home Assistant is deleted on the daemon after it was
+  downloaded completely.** Until now every one of them stayed there. Backups
+  taken elsewhere are not touched.
+- A backup may take as long as the daemon allows (six minutes, before: four),
+  and one the daemon never answers for no longer blocks for up to an hour.
+- A new device whose confirmation failed is offered again after two minutes.
+- The mode of a garage door that was stopped on its way becomes unknown after
+  two minutes instead of showing the last command for good.
+- A change of a schedule no longer overwrites a newer one that could not be
+  read.
+- A command without an answer in time says that its outcome is not known
+  (`LoomWriteOutcomeUnknownError`).
+- Deleting a device the daemon no longer knows counts as done.
+
 # Version 2026.12.21 (2026-12-31)
 
 Behaviour that changes for users of Home Assistant:
