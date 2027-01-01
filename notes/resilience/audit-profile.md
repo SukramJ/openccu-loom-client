@@ -34,12 +34,12 @@ The package writes no file.
 
 ## Supported upgrades
 
-| From                                                             | To    | Way back                 | Where it is promised                                                                  |
-| ---------------------------------------------------------------- | ----- | ------------------------ | ------------------------------------------------------------------------------------- |
-| client 2026.7.1, shipped with homematicip_local 2.8.0, and newer | today | backup of Home Assistant | documentation of homematicip_local; here: not stated                                  |
-| daemon newer than the wire types                                 | -     | -                        | a changed version number never refuses; missing capabilities do (`transport/http.py`) |
-| daemon older than the wire types                                 | -     | -                        | as above; oldest daemon: not stated                                                   |
-| daemon replaced while the client is connected                    | -     | -                        | contract read again at a reconnect (`recheck_contract`)                               |
+| From                                                             | To    | Way back                 | Where it is promised                                                                                        |
+| ---------------------------------------------------------------- | ----- | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| client 2026.7.1, shipped with homematicip_local 2.8.0, and newer | today | backup of Home Assistant | documentation of homematicip_local; here: not stated                                                        |
+| daemon newer than the wire types                                 | -     | -                        | a changed version number never refuses; missing capabilities do (`transport/http.py`)                       |
+| daemon older than the wire types                                 | -     | -                        | as above; decided on 2027-01-01: no oldest version, a missing optional capability only removes its function |
+| daemon replaced while the client is connected                    | -     | -                        | contract read again at a reconnect (`recheck_contract`)                                                     |
 
 ## Dependencies
 
@@ -58,7 +58,7 @@ The package writes no file.
 | Connection lost for less than 15 s      | nothing is shown                                                                                                                | `central/adapter.py`               |
 | Connection lost for less than 5 minutes | last values stay, the central is degraded                                                                                       | `notes/reconnect-recovery.md`      |
 | Connection lost for 5 minutes or longer | decided on 2027-01-01: every entity is unavailable until the connection returns; only the sensors of the connection itself stay | this page                          |
-| Daemon runs, CCU lost                   | devices unavailable at once; hub entities: not stated                                                                           | documentation of homematicip_local |
+| Daemon runs, CCU lost                   | decided on 2027-01-01: devices and hub entities unavailable at once; only the sensors of the connection itself stay             | documentation of homematicip_local |
 | Events missed                           | replayed, or the whole model is read again; a failed read is repeated until it succeeds                                         | `changelog.md` 2026.12.21          |
 | Button press, ACTION parameter          | sent at most once; an unknown outcome is an error                                                                               | `changelog.md` 2026.12.21          |
 | Something deleted during the outage     | removed after it                                                                                                                | `changelog.md` 2026.12.21          |
